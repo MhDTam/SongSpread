@@ -1,0 +1,84 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+~*
+
+# IDE & Editor files
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Flutter / Dart / Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Windows C++ & Native Build Artifacts
+windows/build/
+windows/apo/build/
+windows/apo/out/
+windows/mic_engine/build/
+windows/flutter/ephemeral/
+*.obj
+*.ilk
+*.pdb
+*.tlog
+*.recipe
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.vcxproj.FileListAbsolute.txt
+*.sln
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+x64/
+x86/
+Debug/
+Release/
+*.dll
+*.exe
+*.msi
+*.msix
+
+# Binaries, Archives & Release Packages
+*.7z
+*.zip
+*.rar
+*.tar*
+SongSpread_Setup.*
+RELEASE/
+
+# Logs, Crash dumps & Analysis files
+analyze*.txt
+*crash*.txt
+*log*.txt
+*.log
+
+# Sensitive / Environment files
+.env*
+*.pem
+*.key
+*.cert
+*.pfx

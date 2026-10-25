@@ -1,0 +1,31 @@
+flutter/ephemeral/
+build/
+apo/build/
+apo/out/
+mic_engine/build/
+
+# Visual Studio user-specific files.
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# Visual Studio build-related files.
+x64/
+x86/
+Debug/
+Release/
+*.obj
+*.ilk
+*.pdb
+*.tlog
+*.recipe
+*.vcxproj*
+*.sln
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+
+# Visual Studio cache files
+*.[Cc]ache
+!*.[Cc]ache/

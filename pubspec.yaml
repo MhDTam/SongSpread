@@ -1,0 +1,77 @@
+name: song_spread
+description: SongSpread - A modern soundpad for Windows desktop.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.7.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # State management
+  flutter_riverpod: ^2.6.1
+  riverpod_annotation: ^2.6.1
+  # Audio
+  media_kit: ^1.1.11
+  media_kit_libs_windows_audio: ^1.0.9
+  # Window management
+  window_manager: ^0.4.3
+  # Drag and drop
+  desktop_drop: ^0.5.0
+  # Global hotkeys
+  hotkey_manager: ^0.2.3
+  # File picker
+  file_picker: ^8.1.7
+  # Google fonts
+  google_fonts: ^6.2.1
+  # Path utilities
+  path_provider: ^2.1.5
+  path: ^1.9.1
+  # UUID generation
+  uuid: ^4.5.1
+  # JSON serialization
+  json_annotation: ^4.9.0
+  # URL launcher
+  url_launcher: ^6.3.1
+  # Shared preferences
+  shared_preferences: ^2.3.4
+  record: ^6.2.0
+  selection_marquee: ^0.2.0
+  # Native FFI
+  ffi: ^2.1.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+  build_runner: ^2.4.14
+  json_serializable: ^6.9.3
+  riverpod_generator: ^2.6.3
+  flutter_launcher_icons: ^0.14.3
+  msix: ^3.16.7
+
+msix_config:
+  display_name: SongSpread
+  publisher_display_name: SongSpread
+  publisher: CN=SongSpread
+  identity_name: com.songspread.app
+  msix_version: 1.0.0.0
+  logo_path: assets/icon.jpg
+  capabilities: microphone, internetClient
+  executable_path: build/windows/x64/runner/Release/song_spread.exe
+
+flutter_launcher_icons:
+  android: false
+  ios: false
+  windows:
+    generate: true
+    image_path: "assets/icon.jpg"
+    icon_size: 256
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
+    - assets/fonts/
