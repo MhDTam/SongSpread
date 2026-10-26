@@ -1,7 +1,7 @@
 # 🎵 SongSpread
 
 <p align="center">
-  <img src="assets/icon.png" alt="SongSpread Logo" width="128" height="128" style="border-radius: 24px;"/>
+  <img src="assets/icon.jpg" alt="SongSpread Logo" width="128" height="128" style="border-radius: 24px;"/>
 </p>
 
 <p align="center">
