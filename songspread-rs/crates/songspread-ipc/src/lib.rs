@@ -336,16 +336,18 @@ impl Drop for IpcRingBuffer {
     }
 }
 
-/// Fast, smooth soft-clipper (`tanh`-like cubic saturation above ±0.85) to keep
-/// mixed voice + soundboard audio crisp without harsh digital distortion.
+/// Transparent studio soft-limiter: 100% bit-exact linear up to ±0.90, then smooth
+/// asymptotic saturation toward ±0.985 ceiling (prevents harsh digital overs & voice-app AGC pumping).
 #[inline(always)]
 pub fn soft_clip(x: f32) -> f32 {
-    if x > 0.85 {
-        let t = (x - 0.85) / 0.15;
-        0.85 + 0.15 * (t / (1.0 + t * t).sqrt())
-    } else if x < -0.85 {
-        let t = (-x - 0.85) / 0.15;
-        -(0.85 + 0.15 * (t / (1.0 + t * t).sqrt()))
+    const KNEE: f32 = 0.90;
+    const HEADROOM: f32 = 0.085; // asymptote at ±0.985 (-0.13 dBFS true-peak safe)
+    if x > KNEE {
+        let t = (x - KNEE) / HEADROOM;
+        KNEE + HEADROOM * (t / (1.0 + t * t).sqrt())
+    } else if x < -KNEE {
+        let t = (-x - KNEE) / HEADROOM;
+        -(KNEE + HEADROOM * (t / (1.0 + t * t).sqrt()))
     } else {
         x
     }

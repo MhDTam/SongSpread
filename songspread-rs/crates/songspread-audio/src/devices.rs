@@ -42,6 +42,9 @@ pub struct ApoSystemStatus {
     pub com_registered: bool,
     pub dll_path: Option<String>,
     pub dll_exists: bool,
+    /// `true` when an updated `songspread_apo.dll` sits next to `songspread.exe` and differs
+    /// from the currently installed `C:\Windows\System32\songspread_apo.dll`.
+    pub dll_update_available: bool,
     pub disable_protected_audiodg: bool,
     pub attached_stage: Option<String>,
     pub ipc_connected: bool,
@@ -165,14 +168,49 @@ pub fn query_registry_apo_status(device_guid: Option<&str>) -> ApoSystemStatus {
     .unwrap_or(0)
         != 0;
     let attached_stage = device_guid.and_then(|g| detect_attached_stage(&extract_guid(g)));
+    let dll_update_available = if dll_exists && attached_stage.is_some() {
+        check_sibling_apo_dll_differs(dll_path.as_deref())
+    } else {
+        false
+    };
 
     ApoSystemStatus {
         com_registered,
         dll_path,
         dll_exists,
+        dll_update_available,
         disable_protected_audiodg,
         attached_stage,
         ..Default::default()
+    }
+}
+
+fn check_sibling_apo_dll_differs(installed_path: Option<&str>) -> bool {
+    let Some(inst) = installed_path else {
+        return false;
+    };
+    let Some(sibling) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("songspread_apo.dll")))
+    else {
+        return false;
+    };
+    if !sibling.is_file() {
+        return false;
+    }
+    let inst_path = Path::new(inst);
+    if !inst_path.is_file() {
+        return false;
+    }
+    // Fast size mismatch check first, then byte comparison
+    if let (Ok(m1), Ok(m2)) = (std::fs::metadata(&sibling), std::fs::metadata(inst_path)) {
+        if m1.len() != m2.len() {
+            return true;
+        }
+    }
+    match (std::fs::read(&sibling), std::fs::read(inst_path)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => false,
     }
 }
 

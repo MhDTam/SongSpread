@@ -67,6 +67,13 @@ struct RtState {
     read_pos: u64,
     last_session_id: u64,
     ipc: Option<IpcRingBuffer>,
+    /// Smooth 5ms click-free fade-in / fade-out envelope (0.0..=1.0).
+    inj_env: f32,
+    /// Last injected stereo pair for smooth exponential decay on micro-underrun (zero clicks!).
+    last_inj_l: f32,
+    last_inj_r: f32,
+    /// Fast xorshift32 state for TPDF dithering when writing 16-bit PCM mics.
+    dither_rng: u32,
 }
 
 pub struct SongSpreadApo {
@@ -90,6 +97,10 @@ impl SongSpreadApo {
                 read_pos: 0,
                 last_session_id: 0,
                 ipc,
+                inj_env: 0.0,
+                last_inj_l: 0.0,
+                last_inj_r: 0.0,
+                dither_rng: 0x9E37_79B9,
             }),
         }
     }
@@ -150,6 +161,9 @@ impl SongSpreadApo {
 
     unsafe fn reset(&self) -> HRESULT {
         let rt = &mut *self.rt.get();
+        rt.inj_env = 0.0;
+        rt.last_inj_l = 0.0;
+        rt.last_inj_r = 0.0;
         if let Some(ipc) = &rt.ipc {
             rt.read_pos = ipc.block().header.write_pos.load(Ordering::Acquire);
             rt.last_session_id = ipc.block().header.session_id.load(Ordering::Acquire);
@@ -438,14 +452,29 @@ impl SongSpreadApo {
             }
         };
 
-        let write_out_sample = |idx: usize, val: f32| match fmt.encoding {
+        let mut dither_state = rt.dither_rng;
+        let mut next_tpdf_lsb = || -> f32 {
+            // Two independent uniform [-0.5, 0.5] draws -> Triangular PDF dither (±1 LSB)
+            dither_state ^= dither_state << 13;
+            dither_state ^= dither_state >> 17;
+            dither_state ^= dither_state << 5;
+            let u1 = (dither_state as f32) * (1.0 / 4_294_967_296.0);
+            dither_state ^= dither_state << 13;
+            dither_state ^= dither_state >> 17;
+            dither_state ^= dither_state << 5;
+            let u2 = (dither_state as f32) * (1.0 / 4_294_967_296.0);
+            u1 - u2
+        };
+
+        let mut write_out_sample = |idx: usize, val: f32| match fmt.encoding {
             SampleEncoding::Float32 => *(out_conn.pBuffer as *mut f32).add(idx) = val,
             SampleEncoding::Int16 => {
-                *(out_conn.pBuffer as *mut i16).add(idx) =
-                    (val.clamp(-1.0, 1.0) * 32767.0) as i16;
+                // TPDF dithering eliminates 16-bit quantization grain on voice & quiet fade tails
+                let scaled = (val.clamp(-1.0, 1.0) * 32767.0 + next_tpdf_lsb()).clamp(-32768.0, 32767.0);
+                *(out_conn.pBuffer as *mut i16).add(idx) = scaled.round() as i16;
             }
             SampleEncoding::Int24 => {
-                let s = (val.clamp(-1.0, 1.0) * 8_388_607.0) as i32;
+                let s = (val.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32;
                 let p = (out_conn.pBuffer as *mut u8).add(idx * 3);
                 *p = (s & 0xFF) as u8;
                 *p.add(1) = ((s >> 8) & 0xFF) as u8;
@@ -453,7 +482,7 @@ impl SongSpreadApo {
             }
             SampleEncoding::Int32 => {
                 *(out_conn.pBuffer as *mut i32).add(idx) =
-                    (val.clamp(-1.0, 1.0) as f64 * 2_147_483_647.0) as i32;
+                    (val.clamp(-1.0, 1.0) as f64 * 2_147_483_647.0).round() as i32;
             }
             SampleEncoding::Unsupported => {}
         };
@@ -491,7 +520,10 @@ impl SongSpreadApo {
         }
 
         let is_injecting = header.is_injecting.load(Ordering::Acquire) != 0;
-        if !is_injecting {
+        if !is_injecting && rt.inj_env <= 1e-4 {
+            rt.inj_env = 0.0;
+            rt.last_inj_l = 0.0;
+            rt.last_inj_r = 0.0;
             rt.read_pos = header.write_pos.load(Ordering::Acquire);
             rt.last_session_id = header.session_id.load(Ordering::Acquire);
 
@@ -517,33 +549,61 @@ impl SongSpreadApo {
 
         let session_id = header.session_id.load(Ordering::Acquire);
         let write_pos = header.write_pos.load(Ordering::Acquire);
+        // 20ms jitter cushion absorbs WASAPI callback timing variance between headset & mic clocks
+        let cushion = ((fmt.sample_rate as u64) / 50).max(480);
+        let max_lag = ((fmt.sample_rate as u64) * 65 / 1000)
+            .max(cushion + 1024)
+            .min(RING_CAPACITY_FRAMES as u64 - 512);
 
-        if session_id != rt.last_session_id {
-            rt.last_session_id = session_id;
-            let snap_back = (fmt.sample_rate as u64 / 100).max(256);
-            rt.read_pos = write_pos.saturating_sub(snap_back.min(write_pos));
-        } else if write_pos.saturating_sub(rt.read_pos) >= (RING_CAPACITY_FRAMES as u64 - 512) {
-            let snap_back = (fmt.sample_rate as u64 / 100).max(256);
-            rt.read_pos = write_pos.saturating_sub(snap_back);
-        } else if rt.read_pos > write_pos {
-            rt.read_pos = write_pos;
+        if is_injecting {
+            if session_id != rt.last_session_id {
+                rt.last_session_id = session_id;
+                rt.read_pos = write_pos.saturating_sub(cushion.min(write_pos));
+            } else if write_pos.saturating_sub(rt.read_pos) >= max_lag {
+                rt.read_pos = write_pos.saturating_sub(cushion);
+            } else if rt.read_pos > write_pos {
+                rt.read_pos = write_pos;
+            }
         }
 
         let stream_gain = f32::from_bits(header.stream_gain_bits.load(Ordering::Relaxed));
         let mic_gain = f32::from_bits(header.mic_gain_bits.load(Ordering::Relaxed));
 
+        // 5ms click-free fade ramp step per sample
+        let ramp_step = 1.0 / ((fmt.sample_rate as f32) * 0.005).max(64.0);
+        let mut env = rt.inj_env;
+        let mut last_l = rt.last_inj_l;
+        let mut last_r = rt.last_inj_r;
         let mut rpos = rt.read_pos;
         let mut injected_any = false;
 
         for f in 0..valid_frames {
-            let (inj_l, inj_r) = if rpos < write_pos {
+            let (raw_l, raw_r) = if is_injecting && rpos < write_pos {
                 let (l, r) = ipc.read_frame_pair(rpos);
                 rpos = rpos.wrapping_add(1);
+                last_l = l;
+                last_r = r;
                 injected_any = true;
-                (l * stream_gain, r * stream_gain)
+                (l, r)
             } else {
-                (0.0, 0.0)
+                // Smooth exponential underrun/stop decay eliminates sharp step clicks!
+                last_l *= 0.96;
+                last_r *= 0.96;
+                (last_l, last_r)
             };
+
+            if is_injecting {
+                env = (env + ramp_step).min(1.0);
+            } else {
+                env = (env - ramp_step).max(0.0);
+            }
+            if env > 1e-4 {
+                injected_any = true;
+            }
+
+            let eff_gain = stream_gain * env;
+            let inj_l = raw_l * eff_gain;
+            let inj_r = raw_r * eff_gain;
 
             let base = f * ch;
             if ch == 1 {
@@ -564,6 +624,10 @@ impl SongSpreadApo {
         }
 
         rt.read_pos = rpos;
+        rt.inj_env = env;
+        rt.last_inj_l = last_l;
+        rt.last_inj_r = last_r;
+        rt.dither_rng = dither_state;
         out_conn.u32ValidFrameCount = in_conn.u32ValidFrameCount;
         out_conn.u32BufferFlags = if injected_any {
             BUFFER_VALID

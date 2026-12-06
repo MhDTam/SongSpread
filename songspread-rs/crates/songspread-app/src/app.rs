@@ -107,6 +107,7 @@ pub struct SongSpreadApp {
     startup_mem_trimmed: bool,
     pub updater: AppUpdater,
     startup_update_checked: bool,
+    apo_dll_banner_dismissed: bool,
 }
 
 impl SongSpreadApp {
@@ -207,6 +208,7 @@ impl SongSpreadApp {
             startup_mem_trimmed: false,
             updater: AppUpdater::new(),
             startup_update_checked: false,
+            apo_dll_banner_dismissed: false,
         };
 
         if app.state.settings.injection_mode == InjectionModeSetting::VirtualCable {
@@ -1085,7 +1087,46 @@ fn show_update_banner(app: &mut SongSpreadApp, ui: &mut egui::Ui, ctx: &egui::Co
                     ui.label(RichText::new(lbl).size(12.5).strong().color(theme.success));
                 });
         }
-        _ => {}
+        _ => {
+            // If an app update brought a newer songspread_apo.dll, offer 1-click audio engine upgrade
+            if app.apo_status.dll_update_available && !app.apo_dll_banner_dismissed {
+                let theme = app.theme();
+                let lang = app.lang();
+                egui::Frame::none()
+                    .fill(theme.surface)
+                    .stroke(Stroke::new(1.0_f32, theme.primary))
+                    .inner_margin(egui::Margin::symmetric(16.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let msg = tr(
+                                lang,
+                                "Audio engine quality upgrade ready — click Apply to update the mic driver",
+                                "يتوفر تحديث لتحسين جودة محرك الصوت — اضغط تطبيق لتحديث محرك المايك",
+                            );
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.5)
+                                    .strong()
+                                    .color(theme.text_primary),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let later = tr(lang, "Later", "لاحقاً");
+                                if crate::ui::widgets::secondary_btn(ui, &later, 68.0, &theme)
+                                    .clicked()
+                                {
+                                    app.apo_dll_banner_dismissed = true;
+                                }
+                                let apply_lbl = tr(lang, "Apply", "تطبيق");
+                                if crate::ui::widgets::primary_btn(ui, &apply_lbl, 88.0, &theme)
+                                    .clicked()
+                                {
+                                    app.activate_selected_mic_one_click();
+                                }
+                            });
+                        });
+                    });
+            }
+        }
     }
 }
 

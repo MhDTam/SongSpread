@@ -12,7 +12,7 @@ use songspread_ipc::{soft_clip, IpcRingBuffer};
 use crate::decoder::{decode_audio_file, DecodedClip};
 use crate::devices::{query_registry_apo_status, ApoSystemStatus};
 use crate::loopback::LoopbackMirrorHandle;
-use crate::resampler::StereoResampler;
+use crate::resampler::{hermite4, StereoResampler};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackStatus {
@@ -55,6 +55,8 @@ struct ActiveVoice {
     end_frame: usize,
     gain: f32,
     loop_single: bool,
+    /// Micro-fade counter (`0..fade_in_frames`) for click-free playback starts even on mid-wave trims.
+    played_out_frames: u32,
 }
 
 /// Lock-free single-producer single-consumer stereo float ring buffer for Mirror / VB-Cable streams.
@@ -518,6 +520,7 @@ impl AudioEngine {
                     }
 
                     let step = v.clip.sample_rate as f64 / sample_rate as f64;
+                    let fade_in_frames = ((sample_rate as u32) * 3 / 1000).max(48);
                     let mut finished = false;
 
                     for f in 0..frame_count {
@@ -531,19 +534,40 @@ impl AudioEngine {
                             }
                         }
                         let cur_idx = (v.pos_frames.floor() as usize).clamp(start_f, end_f - 1);
-                        let next_idx = (cur_idx + 1).min(end_f - 1);
                         let frac = (v.pos_frames - cur_idx as f64) as f32;
 
-                        let l0 = src[cur_idx * 2];
-                        let r0 = src[cur_idx * 2 + 1];
-                        let l1 = src[next_idx * 2];
-                        let r1 = src[next_idx * 2 + 1];
+                        // 4-point Cubic Hermite (Catmull-Rom) interpolation for studio-clean treble
+                        let i0 = cur_idx.saturating_sub(1).max(start_f);
+                        let i1 = cur_idx;
+                        let i2 = (cur_idx + 1).min(end_f - 1);
+                        let i3 = (cur_idx + 2).min(end_f - 1);
 
-                        let l = (l0 + (l1 - l0) * frac) * v.gain;
-                        let r = (r0 + (r1 - r0) * frac) * v.gain;
+                        let raw_l = hermite4(
+                            src[i0 * 2],
+                            src[i1 * 2],
+                            src[i2 * 2],
+                            src[i3 * 2],
+                            frac,
+                        );
+                        let raw_r = hermite4(
+                            src[i0 * 2 + 1],
+                            src[i1 * 2 + 1],
+                            src[i2 * 2 + 1],
+                            src[i3 * 2 + 1],
+                            frac,
+                        );
 
-                        out_stereo[f * 2] += l;
-                        out_stereo[f * 2 + 1] += r;
+                        // Smooth 3ms anti-click fade-in at clip start
+                        let env = if v.played_out_frames < fade_in_frames {
+                            v.played_out_frames += 1;
+                            v.played_out_frames as f32 / fade_in_frames as f32
+                        } else {
+                            1.0
+                        };
+
+                        let g = v.gain * env;
+                        out_stereo[f * 2] += raw_l * g;
+                        out_stereo[f * 2 + 1] += raw_r * g;
                         v.pos_frames += step;
                         any_active = true;
                     }
@@ -1193,6 +1217,7 @@ impl AudioEngine {
             end_frame,
             gain,
             loop_single: req.loop_single,
+            played_out_frames: 0,
         };
 
         let mode = *shared.playback_mode.lock();

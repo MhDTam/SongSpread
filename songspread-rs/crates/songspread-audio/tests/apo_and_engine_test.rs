@@ -173,21 +173,21 @@ fn test_real_apo_dll_com_and_full_dsp_pipeline() {
         assert_eq!(ipc.get_apo_channels(), 1);
         assert!(ipc.get_apo_active_instances() >= 1);
 
-        // Push 16 stereo frames: L=0.2, R=0.4 -> mono sum = 0.3
-        let mut inj_frames = Vec::with_capacity(32);
-        for _ in 0..16 {
+        // Push 320 stereo frames: L=0.2, R=0.4 -> mono sum = 0.3
+        // Verify BOTH the smooth 5ms (240-frame) click-free fade-in AND steady-state 0.55 mono mix!
+        let mut inj_frames = Vec::with_capacity(320 * 2);
+        for _ in 0..320 {
             inj_frames.push(0.2f32);
             inj_frames.push(0.4f32);
         }
         ipc.set_injecting(true, false);
         ipc.write_stereo_frames(&inj_frames);
 
-        // Mic buffer: 16 mono samples = 0.25 -> expected output = 0.25 + 0.30 = 0.55
-        let mic_in = [0.25f32; 16];
-        let mut mic_out = [0.0f32; 16];
+        let mic_in = [0.25f32; 320];
+        let mut mic_out = [0.0f32; 320];
         let in_prop = APO_CONNECTION_PROPERTY {
             pBuffer: mic_in.as_ptr() as usize,
-            u32ValidFrameCount: 16,
+            u32ValidFrameCount: 320,
             u32BufferFlags: BUFFER_VALID,
             u32Signature: 0x41504F50,
         };
@@ -205,17 +205,24 @@ fn test_real_apo_dll_com_and_full_dsp_pipeline() {
 
         assert!(ipc.get_apo_heartbeat() > beat_before);
         assert!(ipc.take_mic_peak() >= 0.24);
-        assert_eq!(out_prop.u32ValidFrameCount, 16);
+        assert_eq!(out_prop.u32ValidFrameCount, 320);
         assert_eq!(out_prop.u32BufferFlags, BUFFER_VALID);
-        for &s in &mic_out {
+        // First sample must start softly near mic level (click-free 5ms fade-in)
+        assert!(
+            mic_out[0] > 0.25 && mic_out[0] < 0.26,
+            "Expected smooth fade-in start near 0.251, got {}",
+            mic_out[0]
+        );
+        // After 5ms (240 frames at 48kHz), mix must reach exact steady-state 0.55
+        for &s in &mic_out[250..] {
             assert!(
                 (s - 0.55).abs() < 1e-4,
-                "Expected mono mixed 0.55, got {s}"
+                "Expected mono mixed 0.55 after fade-in, got {s}"
             );
         }
 
         // 3. Test BUFFER_SILENT safety (garbage in input buffer must NOT leak into output!)
-        ipc.write_stereo_frames(&inj_frames);
+        ipc.write_stereo_frames(&inj_frames[..32]);
         let garbage_in = [999.0f32; 16];
         let mut silent_out = [0.0f32; 16];
         let in_silent = APO_CONNECTION_PROPERTY {
@@ -342,9 +349,68 @@ fn test_resampler_and_soft_clip() {
         "Expected ~480 resampled frames, got {out_frames}"
     );
 
-    assert!(soft_clip(2.5) <= 1.0 && soft_clip(2.5) > 0.9);
-    assert!(soft_clip(-2.5) >= -1.0 && soft_clip(-2.5) < -0.9);
-    assert!((soft_clip(0.5) - 0.5).abs() < 1e-6);
+    assert!(soft_clip(2.5) < 0.99 && soft_clip(2.5) > 0.95);
+    assert!(soft_clip(-2.5) > -0.99 && soft_clip(-2.5) < -0.95);
+    assert!((soft_clip(0.89) - 0.89).abs() < 1e-6);
+}
+
+#[test]
+fn test_cubic_hermite_and_anti_aliasing_quality() {
+    // 1. Verify passband treble preservation at 15 kHz when downsampling 96 kHz -> 48 kHz
+    let mut rs_pass = StereoResampler::new();
+    let n = 9600usize; // 100ms at 96kHz
+    let mut src_15k = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let s = (2.0 * std::f64::consts::PI * 15_000.0 * (i as f64) / 96_000.0).sin() as f32;
+        src_15k.push(s);
+        src_15k.push(s);
+    }
+    let mut dst_15k = Vec::new();
+    rs_pass.resample_into(&src_15k, 96_000, 48_000, &mut dst_15k);
+    let half = dst_15k.len() / 2;
+    let rms_15k = (dst_15k[half..]
+        .iter()
+        .map(|&x| (x as f64) * (x as f64))
+        .sum::<f64>()
+        / (dst_15k.len() - half) as f64)
+        .sqrt();
+    let expected_sine_rms = std::f64::consts::FRAC_1_SQRT_2; // 0.7071
+    let pass_ratio = rms_15k / expected_sine_rms;
+
+    // 2. Verify stopband anti-aliasing suppression at 36 kHz (above 24 kHz Nyquist!)
+    let mut rs_stop = StereoResampler::new();
+    let mut src_36k = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let s = (2.0 * std::f64::consts::PI * 36_000.0 * (i as f64) / 96_000.0).sin() as f32;
+        src_36k.push(s);
+        src_36k.push(s);
+    }
+    let mut dst_36k = Vec::new();
+    rs_stop.resample_into(&src_36k, 96_000, 48_000, &mut dst_36k);
+    let half_s = dst_36k.len() / 2;
+    let rms_36k = (dst_36k[half_s..]
+        .iter()
+        .map(|&x| (x as f64) * (x as f64))
+        .sum::<f64>()
+        / (dst_36k.len() - half_s) as f64)
+        .sqrt();
+    let alias_db = 20.0 * (rms_36k / expected_sine_rms).max(1e-9).log10();
+
+    println!(
+        "DSP QUALITY (96kHz -> 48kHz): 15kHz passband={:.1}% | 36kHz alias rejection={:.1} dB",
+        pass_ratio * 100.0,
+        alias_db
+    );
+    assert!(
+        pass_ratio > 0.90,
+        "15kHz treble rolled off too much: {:.1}%",
+        pass_ratio * 100.0
+    );
+    assert!(
+        alias_db < -18.0,
+        "36kHz stopband aliasing not suppressed enough: {:.1} dB",
+        alias_db
+    );
 }
 
 #[test]
