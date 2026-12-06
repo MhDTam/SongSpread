@@ -1,0 +1,22 @@
+[package]
+name = "songspread-apo-installer"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+songspread-ipc = { path = "../songspread-ipc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Apo",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_UI_Shell_PropertiesSystem",
+] }

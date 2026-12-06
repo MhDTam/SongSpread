@@ -1,0 +1,15 @@
+pub mod decoder;
+pub mod devices;
+pub mod engine;
+pub mod loopback;
+pub mod resampler;
+
+pub use decoder::{decode_audio_file, probe_duration_ms, DecodedClip};
+pub use devices::{
+    enumerate_capture_devices, enumerate_render_devices, launch_installer_elevated,
+    query_registry_apo_status, ApoSystemStatus, AudioDeviceInfo,
+};
+pub use engine::{
+    AudioEngine, InjectionMode, PlayRequest, PlaybackController, PlaybackMode, PlaybackStatus,
+};
+pub use loopback::probe_wasapi_loopback;

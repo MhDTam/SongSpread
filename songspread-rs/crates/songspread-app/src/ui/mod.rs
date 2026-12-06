@@ -1,0 +1,11 @@
+pub mod dialogs;
+pub mod hotkeys_view;
+pub mod icons;
+pub mod mini_player;
+pub mod playlists;
+pub mod settings;
+pub mod sidebar;
+pub mod soundboard;
+pub mod title_bar;
+pub mod trimmer;
+pub mod widgets;

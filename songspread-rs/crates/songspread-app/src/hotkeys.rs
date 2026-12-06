@@ -1,0 +1,484 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+
+use parking_lot::Mutex;
+use songspread_audio::{PlayRequest, PlaybackController, PlaybackStatus};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_HOTKEY, WM_QUIT, WM_USER,
+};
+
+use crate::models::{AudioSettings, GlobalHotkeys, HotkeyCombo, SoundClip};
+
+const WM_RELOAD_HOTKEYS: u32 = WM_USER + 42;
+
+#[derive(Debug, Clone)]
+pub enum HotkeyAction {
+    PlayPause,
+    StopAll,
+    NextClip,
+    PreviousClip,
+    MonitorVolumeUp,
+    MonitorVolumeDown,
+    StreamVolumeUp,
+    StreamVolumeDown,
+    TriggerClip(String),
+}
+
+#[derive(Clone)]
+struct HotkeyBinding {
+    id: i32,
+    combo: HotkeyCombo,
+    action: HotkeyAction,
+}
+
+#[derive(Clone)]
+struct SyncPayload {
+    bindings: Vec<HotkeyBinding>,
+    clip_requests: Vec<PlayRequest>,
+    paused: bool,
+}
+
+/// Native Windows Global Hotkey Manager running on a dedicated Win32 message thread.
+///
+/// Key guarantees:
+/// - Uses standard Win32 `RegisterHotKey` (zero anti-cheat conflicts, works in fullscreen games).
+/// - Executes audio commands DIRECTLY on `Arc<AudioEngine>` inside `WM_HOTKEY` so hotkeys fire
+///   in <1ms even when SongSpread is minimized to the taskbar (where eframe skips UI repaints).
+/// - Supports pausing registrations while the Hotkey Capture modal is open so existing combos can
+///   be cleanly reassigned without triggering playback.
+/// - Reports any failed registrations (e.g. combos reserved by Windows or another app).
+pub struct GlobalHotkeyManager {
+    thread_id: u32,
+    update_tx: Sender<SyncPayload>,
+    event_rx: Receiver<HotkeyAction>,
+    failed_labels: Arc<Mutex<Vec<String>>>,
+    last_payload: Mutex<Option<SyncPayload>>,
+    paused: AtomicBool,
+}
+
+impl GlobalHotkeyManager {
+    pub fn new(controller: PlaybackController, ctx: egui::Context) -> Self {
+        let (update_tx, update_rx) = mpsc::channel::<SyncPayload>();
+        let (event_tx, event_rx) = mpsc::channel::<HotkeyAction>();
+        let (tid_tx, tid_rx) = mpsc::channel::<u32>();
+        let failed_labels = Arc::new(Mutex::new(Vec::<String>::new()));
+        let failed_t = Arc::clone(&failed_labels);
+
+        thread::spawn(move || unsafe {
+            let tid = windows::Win32::System::Threading::GetCurrentThreadId();
+            // Force creation of a Win32 message queue before sending tid
+            let mut msg = MSG::default();
+            let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
+            let _ = tid_tx.send(tid);
+
+            let mut active: HashMap<i32, HotkeyAction> = HashMap::new();
+            let mut clip_requests: Vec<PlayRequest> = Vec::new();
+
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                if msg.message == WM_RELOAD_HOTKEYS {
+                    // Drain to latest payload
+                    let mut latest = None;
+                    while let Ok(p) = update_rx.try_recv() {
+                        latest = Some(p);
+                    }
+                    if let Some(payload) = latest {
+                        for &id in active.keys() {
+                            let _ = UnregisterHotKey(HWND::default(), id);
+                        }
+                        active.clear();
+                        clip_requests = payload.clip_requests;
+
+                        if !payload.paused {
+                            let mut failed = Vec::new();
+                            for b in payload.bindings {
+                                let mut mods = MOD_NOREPEAT;
+                                if b.combo.ctrl {
+                                    mods |= MOD_CONTROL;
+                                }
+                                if b.combo.alt {
+                                    mods |= MOD_ALT;
+                                }
+                                if b.combo.shift {
+                                    mods |= MOD_SHIFT;
+                                }
+                                if b.combo.win {
+                                    mods |= MOD_WIN;
+                                }
+                                if RegisterHotKey(
+                                    HWND::default(),
+                                    b.id,
+                                    HOT_KEY_MODIFIERS(mods.0),
+                                    b.combo.vk_code,
+                                )
+                                .is_ok()
+                                {
+                                    active.insert(b.id, b.action);
+                                } else {
+                                    failed.push(b.combo.label.clone());
+                                }
+                            }
+                            if !failed.is_empty() {
+                                *failed_t.lock() = failed;
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                } else if msg.message == WM_HOTKEY {
+                    let id = msg.wParam.0 as i32;
+                    if let Some(action) = active.get(&id).cloned() {
+                        // Execute audio action IMMEDIATELY even if window is minimized!
+                        execute_action_direct(&controller, &clip_requests, &action);
+                        // Also notify UI thread for volume persistence & visual feedback
+                        let _ = event_tx.send(action);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+
+            for &id in active.keys() {
+                let _ = UnregisterHotKey(HWND::default(), id);
+            }
+        });
+
+        let thread_id = tid_rx.recv().unwrap_or(0);
+        Self {
+            thread_id,
+            update_tx,
+            event_rx,
+            failed_labels,
+            last_payload: Mutex::new(None),
+            paused: AtomicBool::new(false),
+        }
+    }
+
+    pub fn sync_bindings(
+        &self,
+        global: &GlobalHotkeys,
+        clips: &[SoundClip],
+        settings: &AudioSettings,
+    ) {
+        let mut bindings = Vec::new();
+        let mut next_id = 100i32;
+
+        let mut push = |combo: Option<&HotkeyCombo>, action: HotkeyAction| {
+            if let Some(c) = combo {
+                bindings.push(HotkeyBinding {
+                    id: next_id,
+                    combo: c.clone(),
+                    action,
+                });
+                next_id += 1;
+            }
+        };
+
+        push(global.play_pause.as_ref(), HotkeyAction::PlayPause);
+        push(global.stop_all.as_ref(), HotkeyAction::StopAll);
+        push(global.next_clip.as_ref(), HotkeyAction::NextClip);
+        push(global.previous_clip.as_ref(), HotkeyAction::PreviousClip);
+        push(
+            global.monitor_volume_up.as_ref(),
+            HotkeyAction::MonitorVolumeUp,
+        );
+        push(
+            global.monitor_volume_down.as_ref(),
+            HotkeyAction::MonitorVolumeDown,
+        );
+        push(
+            global.stream_volume_up.as_ref(),
+            HotkeyAction::StreamVolumeUp,
+        );
+        push(
+            global.stream_volume_down.as_ref(),
+            HotkeyAction::StreamVolumeDown,
+        );
+
+        let mut clip_requests = Vec::with_capacity(clips.len());
+        for clip in clips {
+            clip_requests.push(PlayRequest {
+                clip_id: clip.id.clone(),
+                file_path: clip.file_path.clone(),
+                trim_start_ms: clip.trim_start_ms,
+                trim_end_ms: clip.trim_end_ms,
+                volume_db: clip.volume_db,
+                normalize: clip.is_normalized || settings.normalization_enabled,
+                loop_single: settings.loop_single,
+            });
+            if let Some(ref c) = clip.hotkey {
+                bindings.push(HotkeyBinding {
+                    id: next_id,
+                    combo: c.clone(),
+                    action: HotkeyAction::TriggerClip(clip.id.clone()),
+                });
+                next_id += 1;
+            }
+        }
+
+        let payload = SyncPayload {
+            bindings,
+            clip_requests,
+            paused: self.paused.load(Ordering::Relaxed),
+        };
+        *self.last_payload.lock() = Some(payload.clone());
+        self.send_payload(payload);
+    }
+
+    /// Temporarily suspend/resume global Win32 hotkey registrations (used while the
+    /// Hotkey Capture modal is open so pressing an already-bound shortcut captures cleanly).
+    pub fn set_paused(&self, paused: bool) {
+        let prev = self.paused.swap(paused, Ordering::AcqRel);
+        if prev == paused {
+            return;
+        }
+        if let Some(mut payload) = self.last_payload.lock().clone() {
+            payload.paused = paused;
+            self.send_payload(payload);
+        }
+    }
+
+    fn send_payload(&self, payload: SyncPayload) {
+        let _ = self.update_tx.send(payload);
+        if self.thread_id != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(
+                    self.thread_id,
+                    WM_RELOAD_HOTKEYS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
+    pub fn poll_actions(&self) -> Vec<HotkeyAction> {
+        let mut out = Vec::new();
+        while let Ok(a) = self.event_rx.try_recv() {
+            out.push(a);
+        }
+        out
+    }
+
+    pub fn take_failed_registrations(&self) -> Vec<String> {
+        let mut guard = self.failed_labels.lock();
+        std::mem::take(&mut *guard)
+    }
+}
+
+impl Drop for GlobalHotkeyManager {
+    fn drop(&mut self) {
+        if self.thread_id != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+fn execute_action_direct(
+    controller: &PlaybackController,
+    clip_requests: &[PlayRequest],
+    action: &HotkeyAction,
+) {
+    match action {
+        HotkeyAction::TriggerClip(id) => {
+            if let Some(req) = clip_requests.iter().find(|r| &r.clip_id == id) {
+                controller.play(req.clone());
+            }
+        }
+        HotkeyAction::StopAll => {
+            controller.stop();
+        }
+        HotkeyAction::PlayPause => match controller.status() {
+            PlaybackStatus::Playing | PlaybackStatus::Paused => controller.toggle_pause(),
+            PlaybackStatus::Idle => {
+                if let Some(first) = clip_requests.first() {
+                    controller.play(first.clone());
+                }
+            }
+        },
+        HotkeyAction::NextClip => {
+            if clip_requests.is_empty() {
+                return;
+            }
+            let cur = controller.current_clip_id();
+            let idx = cur
+                .and_then(|id| clip_requests.iter().position(|r| r.clip_id == id))
+                .map(|i| (i + 1) % clip_requests.len())
+                .unwrap_or(0);
+            controller.play(clip_requests[idx].clone());
+        }
+        HotkeyAction::PreviousClip => {
+            if clip_requests.is_empty() {
+                return;
+            }
+            let cur = controller.current_clip_id();
+            let idx = cur
+                .and_then(|id| clip_requests.iter().position(|r| r.clip_id == id))
+                .map(|i| {
+                    if i == 0 {
+                        clip_requests.len() - 1
+                    } else {
+                        i - 1
+                    }
+                })
+                .unwrap_or(0);
+            controller.play(clip_requests[idx].clone());
+        }
+        // Volume updates are applied & persisted on the UI thread (and we wake UI via repaint)
+        HotkeyAction::MonitorVolumeUp
+        | HotkeyAction::MonitorVolumeDown
+        | HotkeyAction::StreamVolumeUp
+        | HotkeyAction::StreamVolumeDown => {}
+    }
+}
+
+/// Detect physical Numpad keys via Win32 `GetAsyncKeyState` during hotkey capture,
+/// because egui maps Numpad 0-9 to the same `Key::Num0..Num9` as top-row numbers.
+pub fn detect_pressed_numpad_vk() -> Option<(u32, &'static str)> {
+    const NUMPAD_KEYS: &[(i32, u32, &str)] = &[
+        (0x60, 0x60, "Num0"),
+        (0x61, 0x61, "Num1"),
+        (0x62, 0x62, "Num2"),
+        (0x63, 0x63, "Num3"),
+        (0x64, 0x64, "Num4"),
+        (0x65, 0x65, "Num5"),
+        (0x66, 0x66, "Num6"),
+        (0x67, 0x67, "Num7"),
+        (0x68, 0x68, "Num8"),
+        (0x69, 0x69, "Num9"),
+        (0x6A, 0x6A, "Num*"),
+        (0x6B, 0x6B, "Num+"),
+        (0x6D, 0x6D, "Num-"),
+        (0x6E, 0x6E, "Num."),
+        (0x6F, 0x6F, "Num/"),
+    ];
+    unsafe {
+        for &(vk_i32, vk_u32, name) in NUMPAD_KEYS {
+            if (GetAsyncKeyState(vk_i32) as u16 & 0x8000) != 0 {
+                return Some((vk_u32, name));
+            }
+        }
+    }
+    None
+}
+
+/// Convert an `egui::Key` to a Windows Virtual-Key code + human-readable key name.
+pub fn egui_key_to_vk(key: egui::Key) -> Option<(u32, &'static str)> {
+    use egui::Key::*;
+    Some(match key {
+        A => (0x41, "A"),
+        B => (0x42, "B"),
+        C => (0x43, "C"),
+        D => (0x44, "D"),
+        E => (0x45, "E"),
+        F => (0x46, "F"),
+        G => (0x47, "G"),
+        H => (0x48, "H"),
+        I => (0x49, "I"),
+        J => (0x4A, "J"),
+        K => (0x4B, "K"),
+        L => (0x4C, "L"),
+        M => (0x4D, "M"),
+        N => (0x4E, "N"),
+        O => (0x4F, "O"),
+        P => (0x50, "P"),
+        Q => (0x51, "Q"),
+        R => (0x52, "R"),
+        S => (0x53, "S"),
+        T => (0x54, "T"),
+        U => (0x55, "U"),
+        V => (0x56, "V"),
+        W => (0x57, "W"),
+        X => (0x58, "X"),
+        Y => (0x59, "Y"),
+        Z => (0x5A, "Z"),
+        Num0 => (0x30, "0"),
+        Num1 => (0x31, "1"),
+        Num2 => (0x32, "2"),
+        Num3 => (0x33, "3"),
+        Num4 => (0x34, "4"),
+        Num5 => (0x35, "5"),
+        Num6 => (0x36, "6"),
+        Num7 => (0x37, "7"),
+        Num8 => (0x38, "8"),
+        Num9 => (0x39, "9"),
+        F1 => (0x70, "F1"),
+        F2 => (0x71, "F2"),
+        F3 => (0x72, "F3"),
+        F4 => (0x73, "F4"),
+        F5 => (0x74, "F5"),
+        F6 => (0x75, "F6"),
+        F7 => (0x76, "F7"),
+        F8 => (0x77, "F8"),
+        F9 => (0x78, "F9"),
+        F10 => (0x79, "F10"),
+        F11 => (0x7A, "F11"),
+        F12 => (0x7B, "F12"),
+        F13 => (0x7C, "F13"),
+        F14 => (0x7D, "F14"),
+        F15 => (0x7E, "F15"),
+        F16 => (0x7F, "F16"),
+        F17 => (0x80, "F17"),
+        F18 => (0x81, "F18"),
+        F19 => (0x82, "F19"),
+        F20 => (0x83, "F20"),
+        Space => (0x20, "Space"),
+        Tab => (0x09, "Tab"),
+        Backspace => (0x08, "Backspace"),
+        ArrowUp => (0x26, "Up"),
+        ArrowDown => (0x28, "Down"),
+        ArrowLeft => (0x25, "Left"),
+        ArrowRight => (0x27, "Right"),
+        Home => (0x24, "Home"),
+        End => (0x23, "End"),
+        PageUp => (0x21, "PgUp"),
+        PageDown => (0x22, "PgDn"),
+        Insert => (0x2D, "Ins"),
+        Delete => (0x2E, "Del"),
+        Plus | Equals => (0xBB, "+"),
+        Minus => (0xBD, "-"),
+        OpenBracket => (0xDB, "["),
+        CloseBracket => (0xDD, "]"),
+        Backtick => (0xC0, "`"),
+        Semicolon => (0xBA, ";"),
+        Quote => (0xDE, "'"),
+        Comma => (0xBC, ","),
+        Period => (0xBE, "."),
+        Slash => (0xBF, "/"),
+        Backslash => (0xDC, "\\"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_egui_key_to_vk_mappings() {
+        assert_eq!(egui_key_to_vk(egui::Key::A), Some((0x41, "A")));
+        assert_eq!(egui_key_to_vk(egui::Key::F9), Some((0x78, "F9")));
+        assert_eq!(egui_key_to_vk(egui::Key::Backtick), Some((0xC0, "`")));
+        assert_eq!(egui_key_to_vk(egui::Key::Space), Some((0x20, "Space")));
+    }
+
+    #[test]
+    fn test_win32_register_and_unregister_hotkey() {
+        // Verify real Windows RegisterHotKey & UnregisterHotKey succeed on a non-conflicting combo
+        // (Ctrl + Alt + Shift + F19, VK = 0x82)
+        unsafe {
+            let mods = HOT_KEY_MODIFIERS((MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT).0);
+            let reg = RegisterHotKey(HWND::default(), 9991, mods, 0x82);
+            assert!(reg.is_ok(), "RegisterHotKey failed: {:?}", reg);
+            let unreg = UnregisterHotKey(HWND::default(), 9991);
+            assert!(unreg.is_ok(), "UnregisterHotKey failed: {:?}", unreg);
+        }
+    }
+}
