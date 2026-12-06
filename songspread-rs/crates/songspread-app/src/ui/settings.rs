@@ -500,13 +500,13 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
     let tip = match app.state.settings.injection_mode {
         InjectionModeSetting::NativeApo => tr(
             lang,
-            "ℹ  Discord & Games: Keep your normal real microphone selected — SongSpread injects at 0ms automatically.",
-            "ℹ  ديسكورد والألعاب: أبقِ المايكروفون الحقيقي مختاراً كالمعتاد — البرنامج يحقن الصوت بـ 0ms تلقائياً.",
+            "Keep your normal real microphone selected in your apps — SongSpread injects at 0ms automatically.",
+            "أبقِ المايكروفون الحقيقي مختاراً في برامجك كالمعتاد — البرنامج يحقن الصوت بـ 0ms تلقائياً.",
         ),
         InjectionModeSetting::VirtualCable => tr(
             lang,
-            "ℹ  Discord & Games: Select \"CABLE Output (VB-Audio Virtual Cable)\" as your Input Device.",
-            "ℹ  ديسكورد والألعاب: اختر \"CABLE Output (VB-Audio Virtual Cable)\" كجهاز إدخال.",
+            "Select \"CABLE Output (VB-Audio Virtual Cable)\" as your Input Device in your apps.",
+            "اختر \"CABLE Output (VB-Audio Virtual Cable)\" كجهاز إدخال في برامجك.",
         ),
     };
     egui::Frame::none()
@@ -551,12 +551,12 @@ fn draw_injection_status_banner(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f
         } else if let Some(stage) = &st.attached_stage {
             let txt = if lang.is_ar() {
                 shape_for_egui(&format!(
-                    "APO مثبّت ({}) — افتح ديسكورد أو اضغط اختبار المايك للتفعيل",
+                    "APO مثبّت ({}) — افتح أي تطبيق صوتي أو اضغط اختبار المايك للتفعيل",
                     stage.to_uppercase()
                 ))
             } else {
                 format!(
-                    "APO Installed ({}) — Open Discord / Game or click Test APO Mic",
+                    "APO Installed ({}) — Open any voice app or click Test APO Mic",
                     stage.to_uppercase()
                 )
             };
@@ -681,8 +681,8 @@ fn show_tab_multi_output(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             egui::Label::new(
                 RichText::new(tr(
                     lang,
-                    "Mirror all PC audio (games, Discord, music + SongSpread) or soundboard clips only to extra headsets using native Windows WASAPI Loopback.",
-                    "اعكس كامل صوت الحاسوب (الألعاب، ديسكورد، الموسيقى + المقاطع) أو مقاطع البرنامج فقط إلى سماعات إضافية مباشرة عبر WASAPI Loopback بدون تأخير أو Stereo Mix.",
+                    "Mirror all PC audio or soundboard clips only to extra headsets using native Windows WASAPI Loopback.",
+                    "اعكس كامل صوت الحاسوب أو مقاطع البرنامج فقط إلى سماعات إضافية مباشرة عبر WASAPI Loopback بدون تأخير أو Stereo Mix.",
                 ))
                 .size(11.5)
                 .color(theme.text_secondary),
@@ -1102,8 +1102,8 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             egui::Label::new(
                 RichText::new(tr(
                     lang,
-                    "100% standalone native Rust binaries — no ffmpeg, no external runtime, no VB-Cable required.",
-                    "برنامج مستقل 100% — لا يحتاج ffmpeg ولا أي مكتبات أو برامج خارجية.",
+                    "100% standalone native Windows engine — no external runtimes or drivers required.",
+                    "برنامج مستقل 100% — لا يحتاج إلى أي برامج أو مكتبات خارجية.",
                 ))
                 .size(11.5)
                 .color(theme.text_secondary),
@@ -1360,8 +1360,8 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                 }
                 UpdateState::Idle => tr(
                     lang,
-                    "Pure Rust Engine · Seamless In-App Updates",
-                    "محرك Rust خالص · تحديثات ضمنية تلقائية",
+                    "Lightweight Native Engine · Seamless In-App Updates",
+                    "محرك خفيف وأصلي · تحديثات ضمنية تلقائية",
                 ),
             };
             let sub_col = match &upd_state {
