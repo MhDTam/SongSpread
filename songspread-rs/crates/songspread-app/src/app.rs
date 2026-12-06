@@ -106,7 +106,7 @@ pub struct SongSpreadApp {
     started_at: Instant,
     startup_mem_trimmed: bool,
     pub updater: AppUpdater,
-    startup_update_checked: bool,
+    last_update_check: Option<Instant>,
     apo_dll_banner_dismissed: bool,
 }
 
@@ -207,7 +207,7 @@ impl SongSpreadApp {
             started_at: Instant::now(),
             startup_mem_trimmed: false,
             updater: AppUpdater::new(),
-            startup_update_checked: false,
+            last_update_check: None,
             apo_dll_banner_dismissed: false,
         };
 
@@ -778,9 +778,27 @@ impl eframe::App for SongSpreadApp {
                 trim_process_working_set();
             }
 
-            // Silent background update check 3 seconds after launch (0ms startup impact)
-            if !self.startup_update_checked && self.started_at.elapsed() >= Duration::from_secs(3) {
-                self.startup_update_checked = true;
+            // Automatic background update checks:
+            // - First check 3s after launch
+            // - Retry after 60s if offline/failed on boot
+            // - Periodic re-check every 4 hours while open so long sessions always get notified!
+            let should_check = match self.last_update_check {
+                None => self.started_at.elapsed() >= Duration::from_secs(3),
+                Some(t) => {
+                    let interval = if self
+                        .updater
+                        .last_check_failed
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        Duration::from_secs(60)
+                    } else {
+                        Duration::from_secs(4 * 3600)
+                    };
+                    t.elapsed() >= interval
+                }
+            };
+            if should_check && !self.updater.is_busy() {
+                self.last_update_check = Some(Instant::now());
                 self.updater.check_for_updates(ctx.clone(), true);
             }
         }
@@ -866,6 +884,12 @@ impl eframe::App for SongSpreadApp {
             // Modals (backdrop scrim renders in show_modals at Order::Middle; windows at Order::Foreground)
             show_modals(self, ctx);
             show_trimmer_modal(self, ctx);
+            if self.state.settings.language_chosen
+                && self.state.settings.quick_setup_done
+                && self.updater.should_show_modal()
+            {
+                show_update_notification_modal(self, ctx);
+            }
 
             // Drag-over visual hint
             let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -1127,6 +1151,213 @@ fn show_update_banner(app: &mut SongSpreadApp, ui: &mut egui::Ui, ctx: &egui::Co
                     });
             }
         }
+    }
+}
+
+/// Prominent in-app update notification modal shown automatically whenever a newer release
+/// is published on GitHub (includes version badge, changelog excerpt, live progress bar,
+/// and 1-click seamless silent install + relaunch).
+fn show_update_notification_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
+    let theme = app.theme();
+    let lang = app.lang();
+    let state = app.updater.state();
+
+    // Backdrop scrim
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("update_modal_scrim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(r, Rounding::ZERO, Color32::from_black_alpha(150));
+        });
+
+    egui::Window::new("Update Available")
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(440.0, 250.0))
+        .title_bar(false)
+        .frame(
+            egui::Frame::none()
+                .fill(theme.surface)
+                .stroke(Stroke::new(1.5_f32, theme.primary))
+                .rounding(Rounding::same(12.0))
+                .inner_margin(egui::Margin::same(22.0)),
+        )
+        .show(ctx, |ui| match state {
+            UpdateState::Available(info) => {
+                ui.horizontal(|ui| {
+                    crate::ui::widgets::draw_logo_icon(ui, 26.0, theme.primary);
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        let title = tr(lang, "Update available", "يتوفر تحديث جديد");
+                        ui.label(
+                            RichText::new(title)
+                                .size(16.0)
+                                .strong()
+                                .color(theme.text_primary),
+                        );
+                        let size_mb = info.size_bytes as f64 / (1024.0 * 1024.0);
+                        let sub = format!(
+                            "SongSpread v{}  ->  v{}  ({:.1} MB)",
+                            crate::updater::CURRENT_VERSION,
+                            info.version,
+                            size_mb
+                        );
+                        ui.label(RichText::new(sub).size(11.5).color(theme.primary_light));
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // Clean concise release-notes excerpt
+                let excerpt = extract_short_notes(&info.notes, lang.is_ar());
+                egui::Frame::none()
+                    .fill(theme.background)
+                    .stroke(Stroke::new(1.0_f32, theme.border))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(376.0);
+                        ui.set_min_height(86.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(104.0)
+                            .show(ui, |ui| {
+                                let txt = if lang.is_ar() {
+                                    crate::arabic::shape_for_egui(&excerpt)
+                                } else {
+                                    excerpt
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(txt).size(11.5).color(theme.text_secondary),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                    });
+
+                ui.add_space(14.0);
+
+                ui.horizontal(|ui| {
+                    let hint = tr(
+                        lang,
+                        "Installs automatically and restarts.",
+                        "يثبت تلقائياً ويعيد تشغيل البرنامج.",
+                    );
+                    ui.label(RichText::new(hint).size(10.5).color(theme.text_hint));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let now_lbl = tr(lang, "Update now", "تحديث الآن");
+                        if crate::ui::widgets::primary_btn(ui, &now_lbl, 118.0, &theme).clicked() {
+                            app.updater.download_and_install(info.clone(), ctx.clone());
+                        }
+                        ui.add_space(6.0);
+                        let later_lbl = tr(lang, "Later", "لاحقاً");
+                        if crate::ui::widgets::secondary_btn(ui, &later_lbl, 76.0, &theme).clicked()
+                        {
+                            app.updater.dismiss_modal();
+                        }
+                    });
+                });
+            }
+            UpdateState::Downloading {
+                info,
+                downloaded,
+                total,
+            } => {
+                let frac = if total > 0 {
+                    (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
+                let tot_mb = total as f64 / (1024.0 * 1024.0);
+
+                ui.horizontal(|ui| {
+                    crate::ui::widgets::draw_logo_icon(ui, 26.0, theme.primary);
+                    ui.add_space(10.0);
+                    let title = if lang.is_ar() {
+                        crate::arabic::shape_for_egui(&format!(
+                            "جارٍ تنزيل التحديث v{}...",
+                            info.version
+                        ))
+                    } else {
+                        format!("Downloading SongSpread v{}...", info.version)
+                    };
+                    ui.label(
+                        RichText::new(title)
+                            .size(15.0)
+                            .strong()
+                            .color(theme.text_primary),
+                    );
+                });
+
+                ui.add_space(22.0);
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .desired_width(396.0)
+                        .desired_height(20.0)
+                        .show_percentage(),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("{:.2} / {:.2} MB", dl_mb, tot_mb))
+                        .monospace()
+                        .size(11.5)
+                        .color(theme.text_secondary),
+                );
+                ui.add_space(18.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let cancel_lbl = tr(lang, "Cancel", "إلغاء");
+                    if crate::ui::widgets::secondary_btn(ui, &cancel_lbl, 86.0, &theme).clicked() {
+                        app.updater.cancel_download();
+                    }
+                });
+            }
+            UpdateState::Installing { version } => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(28.0);
+                    crate::ui::widgets::draw_logo_icon(ui, 32.0, theme.success);
+                    ui.add_space(14.0);
+                    let lbl = if lang.is_ar() {
+                        crate::arabic::shape_for_egui(&format!(
+                            "جارٍ تثبيت الإصدار v{} وإعادة التشغيل تلقائياً...",
+                            version
+                        ))
+                    } else {
+                        format!("Installing v{version} and restarting automatically...")
+                    };
+                    ui.label(RichText::new(lbl).size(14.0).strong().color(theme.success));
+                });
+            }
+            _ => {}
+        });
+}
+
+fn extract_short_notes(body: &str, prefer_ar: bool) -> String {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("- ") || l.starts_with("* "))
+        .collect();
+    let has_arabic = |s: &str| s.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+    let picked: Vec<String> = lines
+        .iter()
+        .copied()
+        .filter(|l| if prefer_ar { has_arabic(l) } else { !has_arabic(l) })
+        .take(4)
+        .map(|l| l.replace("**", ""))
+        .collect();
+    if !picked.is_empty() {
+        return picked.join("\n");
+    }
+    if prefer_ar {
+        "تحسينات في الأداء وجودة الصوت وإصلاحات عامة.".to_string()
+    } else {
+        "Performance improvements, audio quality upgrades, and bug fixes.".to_string()
     }
 }
 

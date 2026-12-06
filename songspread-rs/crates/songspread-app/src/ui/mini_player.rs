@@ -532,6 +532,33 @@ pub fn show_floating_mini_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     });
                 });
 
+            // If a newer GitHub release is available, show a clickable update pill even in Mini Mode!
+            if let crate::updater::UpdateState::Available(info) = app.updater.state() {
+                let pill_lbl = format!("↑ v{}", info.version);
+                let upd_btn = l_hdr.add(
+                    egui::Button::new(
+                        RichText::new(pill_lbl)
+                            .size(10.0)
+                            .strong()
+                            .color(theme.on_primary),
+                    )
+                    .fill(theme.primary)
+                    .rounding(Rounding::same(5.0))
+                    .min_size(Vec2::new(48.0, 18.0)),
+                );
+                if upd_btn
+                    .on_hover_text(tr(
+                        lang,
+                        "New update available — click to install",
+                        "يتوفر تحديث جديد — اضغط للتثبيت",
+                    ))
+                    .clicked()
+                {
+                    app.updater.modal_dismissed_tag = None;
+                    app.toggle_mini_mode(ctx);
+                }
+            }
+
             // Right: Pin | Opacity | Collapse/Expand Deck | Full Window | Minimize
             let mut r_hdr = ui.new_child(
                 egui::UiBuilder::new()

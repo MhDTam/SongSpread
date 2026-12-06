@@ -62,6 +62,8 @@ pub struct AppUpdater {
     state: Arc<Mutex<UpdateState>>,
     cancel_flag: Arc<AtomicBool>,
     pub banner_dismissed: bool,
+    pub modal_dismissed_tag: Option<String>,
+    pub last_check_failed: Arc<AtomicBool>,
 }
 
 impl AppUpdater {
@@ -70,6 +72,24 @@ impl AppUpdater {
             state: Arc::new(Mutex::new(UpdateState::Idle)),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             banner_dismissed: false,
+            modal_dismissed_tag: None,
+            last_check_failed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn should_show_modal(&self) -> bool {
+        match &*self.state.lock() {
+            UpdateState::Available(info) => {
+                self.modal_dismissed_tag.as_deref() != Some(info.tag.as_str())
+            }
+            UpdateState::Downloading { .. } | UpdateState::Installing { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn dismiss_modal(&mut self) {
+        if let UpdateState::Available(info) = &*self.state.lock() {
+            self.modal_dismissed_tag = Some(info.tag.clone());
         }
     }
 
@@ -93,15 +113,19 @@ impl AppUpdater {
         *self.state.lock() = UpdateState::Checking;
         if !silent {
             self.banner_dismissed = false;
+            self.modal_dismissed_tag = None;
         }
 
         let state = Arc::clone(&self.state);
+        let failed = Arc::clone(&self.last_check_failed);
         thread::spawn(move || {
             match fetch_latest_release() {
                 Ok(Some(info)) => {
+                    failed.store(false, Ordering::Relaxed);
                     *state.lock() = UpdateState::Available(info);
                 }
                 Ok(None) => {
+                    failed.store(false, Ordering::Relaxed);
                     *state.lock() = if silent {
                         UpdateState::Idle
                     } else {
@@ -109,6 +133,7 @@ impl AppUpdater {
                     };
                 }
                 Err(e) => {
+                    failed.store(true, Ordering::Relaxed);
                     *state.lock() = if silent {
                         UpdateState::Idle
                     } else {
@@ -611,5 +636,27 @@ mod tests {
             rel.assets.len()
         );
         assert!(!rel.tag_name.is_empty());
+
+        // Also verify real CDN 302 redirect download + PE header validation!
+        if let Some(asset) = rel
+            .assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
+        {
+            let tmp = std::env::temp_dir().join("songspread_winhttp_dl_verify.exe");
+            let cancel = AtomicBool::new(false);
+            let mut max_dl = 0u64;
+            download_file_winhttp(&asset.browser_download_url, &tmp, &cancel, |dl, _tot| {
+                max_dl = dl;
+            })
+            .expect("WinHTTP redirect download of GitHub release asset failed");
+            verify_downloaded_installer(&tmp).expect("Downloaded installer failed PE verification");
+            let _ = std::fs::remove_file(&tmp);
+            println!(
+                "Live GitHub WinHTTP download verified: {} ({:.2} MB, MZ valid)",
+                asset.name,
+                max_dl as f64 / (1024.0 * 1024.0)
+            );
+        }
     }
 }
