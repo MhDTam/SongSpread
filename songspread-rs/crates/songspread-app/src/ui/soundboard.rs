@@ -50,20 +50,18 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
     };
 
     let raw_w = ui.available_width().max(380.0);
-    // List view stays comfortably readable (max 1180px); Grid view uses wide/ultrawide space (max 1760px)
-    let max_canvas_w = match app.state.view_mode {
-        ViewMode::Grid => 1760.0_f32,
-        ViewMode::List => 1180.0_f32,
-    };
-    let h_pad = (((raw_w - max_canvas_w) * 0.5).max(24.0)).floor();
+    // Fill wide & ultrawide screens cleanly (zero 500px dead black voids!), with 2-column list on >= 1500px!
+    let max_canvas_w = 1920.0_f32;
+    let h_pad = (((raw_w - max_canvas_w) * 0.5).max(28.0)).floor();
 
     egui::Frame::none()
         .inner_margin(egui::Margin::symmetric(h_pad, 16.0))
         .show(ui, |ui| {
             let avail_w = ui.available_width().max(340.0);
             // Shared content width so header, toolbar, table header, and scrollable rows
-            // align to the EXACT same right edge (and stay balanced on ultrawide monitors)!
+            // align to the EXACT same right edge!
             let content_w = (avail_w - 14.0).clamp(320.0, max_canvas_w);
+            let two_col_list = app.state.view_mode == ViewMode::List && content_w >= 1360.0;
 
             // Back link when inside a playlist (directional arrow mirrors in Arabic RTL!)
             if app.opened_playlist_id.is_some() {
@@ -301,7 +299,7 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                     .map(|b| (b.id.clone(), shape_for_egui(&b.name)))
                     .collect();
 
-                // Subtle Windows Desktop table header in List mode (sentence case, exact column match)
+                // Subtle Windows Desktop table header in List mode (1-col or balanced 2-col on ultrawide!)
                 if app.state.view_mode == ViewMode::List {
                     let (th_r, _) =
                         ui.allocate_exact_size(Vec2::new(content_w, 24.0), Sense::hover());
@@ -309,31 +307,44 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                     let col_name = tr(lang, "Sound", "المقطع");
                     let col_dur = tr(lang, "Duration", "المدة");
                     let col_act = tr(lang, "Actions", "الإجراءات");
-                    p.text(
-                        Pos2::new(th_r.left() + 50.0, th_r.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        col_name,
-                        egui::FontId::proportional(11.5),
-                        theme.text_hint,
-                    );
-                    p.text(
-                        Pos2::new(th_r.right() - 138.0, th_r.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        col_dur,
-                        egui::FontId::proportional(11.5),
-                        theme.text_hint,
-                    );
-                    p.text(
-                        Pos2::new(th_r.right() - 67.0, th_r.center().y),
-                        egui::Align2::CENTER_CENTER,
-                        col_act,
-                        egui::FontId::proportional(11.5),
-                        theme.text_hint,
-                    );
-                    p.line_segment(
-                        [Pos2::new(th_r.left(), th_r.bottom()), Pos2::new(th_r.right(), th_r.bottom())],
-                        Stroke::new(1.0_f32, theme.border),
-                    );
+                    let draw_hdr_col = |rect: Rect| {
+                        p.text(
+                            Pos2::new(rect.left() + 50.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &col_name,
+                            egui::FontId::proportional(11.5),
+                            theme.text_hint,
+                        );
+                        p.text(
+                            Pos2::new(rect.right() - 138.0, rect.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            &col_dur,
+                            egui::FontId::proportional(11.5),
+                            theme.text_hint,
+                        );
+                        p.text(
+                            Pos2::new(rect.right() - 67.0, rect.center().y),
+                            egui::Align2::CENTER_CENTER,
+                            &col_act,
+                            egui::FontId::proportional(11.5),
+                            theme.text_hint,
+                        );
+                        p.line_segment(
+                            [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.bottom())],
+                            Stroke::new(1.0_f32, theme.border),
+                        );
+                    };
+                    if two_col_list {
+                        let gap = 16.0_f32;
+                        let col_w = ((content_w - gap) * 0.5).floor();
+                        draw_hdr_col(Rect::from_min_size(th_r.min, Vec2::new(col_w, th_r.height())));
+                        draw_hdr_col(Rect::from_min_size(
+                            Pos2::new(th_r.left() + col_w + gap, th_r.top()),
+                            Vec2::new(col_w, th_r.height()),
+                        ));
+                    } else {
+                        draw_hdr_col(th_r);
+                    }
                     ui.add_space(4.0);
                 }
 
@@ -341,6 +352,70 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                     .id_salt("soundboard_list_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| match app.state.view_mode {
+                        ViewMode::List if two_col_list => {
+                            let gap = 16.0_f32;
+                            let avail_row_w = content_w.min(ui.available_width()).max(600.0);
+                            let col_w = ((avail_row_w - gap) * 0.5).floor();
+                            for pair in clips.chunks(2) {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = gap;
+                                    for clip in pair {
+                                        let is_playing =
+                                            cur_playing_id.as_deref() == Some(clip.id.as_str());
+                                        let is_selected = app.selected_clip_ids.contains(&clip.id);
+                                        let row_ev = draw_list_row(
+                                            ui,
+                                            clip,
+                                            col_w,
+                                            is_playing,
+                                            is_selected,
+                                            !app.selected_clip_ids.is_empty(),
+                                            lang,
+                                            &theme,
+                                        );
+                                        match row_ev.inline_action {
+                                            RowInlineAction::Edit => {
+                                                action_edit = Some(clip.id.clone())
+                                            }
+                                            RowInlineAction::Trim => {
+                                                action_trim = Some(clip.id.clone())
+                                            }
+                                            RowInlineAction::Hotkey => {
+                                                action_hotkey = Some(clip.id.clone())
+                                            }
+                                            RowInlineAction::Delete => {
+                                                action_delete = Some(clip.id.clone())
+                                            }
+                                            RowInlineAction::None => {
+                                                if row_ev.row_resp.clicked() {
+                                                    if !app.selected_clip_ids.is_empty()
+                                                        || ui.input(|i| i.modifiers.ctrl)
+                                                    {
+                                                        action_toggle_select =
+                                                            Some(clip.id.clone());
+                                                    } else {
+                                                        action_play = Some(clip.id.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        attach_clip_context_menu(
+                                            &row_ev.row_resp,
+                                            clip,
+                                            lang,
+                                            &boards_snapshot,
+                                            &mut action_play,
+                                            &mut action_edit,
+                                            &mut action_trim,
+                                            &mut action_hotkey,
+                                            &mut action_add_to_board,
+                                            &mut action_delete,
+                                        );
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                        }
                         ViewMode::List => {
                             let row_w = content_w.min(ui.available_width()).max(260.0);
                             for clip in &clips {

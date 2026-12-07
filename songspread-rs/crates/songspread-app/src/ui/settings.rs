@@ -22,14 +22,14 @@ pub fn show_settings(app: &mut SongSpreadApp, ui: &mut Ui) {
 
     let raw_w = ui.available_width().max(380.0);
     // True responsive desktop container:
-    // - Wide / Ultrawide (>= 1340px): Audio tab expands to 1240px 2-column side-by-side cards!
-    // - Appearance / Multi-output / Advanced expand cleanly to 1040px centered.
+    // - Wide / Ultrawide (>= 1340px): Audio tab expands gracefully to 1560px with 2-column side-by-side cards!
+    // - Other tabs expand cleanly to 1120px centered.
     // - Normal windows: crisp 860px single column.
     let wide_two_col = app.settings_tab == 0 && raw_w >= 1340.0;
     let max_content_w = if wide_two_col {
-        1240.0_f32
+        1560.0_f32
     } else if raw_w >= 1340.0 {
-        1020.0_f32
+        1120.0_f32
     } else {
         860.0_f32
     };
@@ -316,11 +316,17 @@ fn draw_audio_mic_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             .map(shape_for_egui)
             .unwrap_or_else(|| tr(lang, "Select Microphone", "اختر المايكروفون"));
 
-        // Unified right-column control width with strict `.truncate()` so long device names
-        // NEVER overflow out of the card or push the action button outside!
-        let ctrl_col_w = (inner_w * 0.58).clamp(280.0, 380.0);
-        let action_btn_w = if is_apo { 118.0_f32 } else { 0.0 };
-        let mic_combo_w = (ctrl_col_w - action_btn_w - if is_apo { 8.0 } else { 0.0 }).max(150.0);
+        // Unified right-column control width with exact pixel text elision + bounded ComboBox
+        // so long device names NEVER overflow out of the card or push the action button outside!
+        let ctrl_col_w = (inner_w * 0.56).clamp(280.0, 410.0);
+        let action_btn_w = if is_apo { 122.0_f32 } else { 0.0 };
+        let mic_combo_w = (ctrl_col_w - action_btn_w - if is_apo { 8.0 } else { 0.0 }).max(140.0);
+        let mic_display = elide_to_px(
+            ui,
+            &selected_mic_label,
+            egui::FontId::proportional(13.0),
+            (mic_combo_w - 36.0).max(60.0),
+        );
 
         let mut mic_changed = false;
         let mic_title = tr(lang, "Input Microphone", "مايكروفون الإدخال");
@@ -332,33 +338,41 @@ fn draw_audio_mic_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         setting_row(ui, inner_w, ctrl_col_w, &mic_title, &mic_sub, &theme, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
-                egui::ComboBox::from_id_salt("mic_selector")
-                    .selected_text(&selected_mic_label)
-                    .width(mic_combo_w)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        let show_vc = app.state.settings.vb_cable_enabled;
-                        for dev in &app.capture_devices {
-                            let active = selected_id.as_deref() == Some(dev.id.as_str());
-                            if !show_vc && dev.is_virtual_cable && !active {
-                                continue;
-                            }
-                            let clean_name = shape_for_egui(&dev.name);
-                            let tag = if let Some(st) = &dev.apo_attached_stage {
-                                format!("{}  [APO: {}]", clean_name, st.to_uppercase())
-                            } else if dev.is_default {
-                                format!("{}  (Default)", clean_name)
-                            } else {
-                                clean_name
-                            };
-                            if ui.selectable_label(active, tag).clicked() {
-                                app.state.settings.selected_mic_id = Some(dev.id.clone());
-                                app.state.settings.selected_mic_name = Some(dev.name.clone());
-                                mic_changed = true;
-                            }
-                        }
-                    });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(mic_combo_w, DESKTOP_BTN_H),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_max_width(mic_combo_w);
+                        ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
+                        egui::ComboBox::from_id_salt("mic_selector")
+                            .selected_text(&mic_display)
+                            .width(mic_combo_w)
+                            .truncate()
+                            .show_ui(ui, |ui| {
+                                let show_vc = app.state.settings.vb_cable_enabled;
+                                for dev in &app.capture_devices {
+                                    let active = selected_id.as_deref() == Some(dev.id.as_str());
+                                    if !show_vc && dev.is_virtual_cable && !active {
+                                        continue;
+                                    }
+                                    let clean_name = shape_for_egui(&dev.name);
+                                    let tag = if let Some(st) = &dev.apo_attached_stage {
+                                        format!("{}  [APO: {}]", clean_name, st.to_uppercase())
+                                    } else if dev.is_default {
+                                        format!("{}  (Default)", clean_name)
+                                    } else {
+                                        clean_name
+                                    };
+                                    if ui.selectable_label(active, tag).clicked() {
+                                        app.state.settings.selected_mic_id = Some(dev.id.clone());
+                                        app.state.settings.selected_mic_name =
+                                            Some(dev.name.clone());
+                                        mic_changed = true;
+                                    }
+                                }
+                            });
+                    },
+                );
 
                 if is_apo {
                     let is_attached = app.apo_status.attached_stage.is_some();
@@ -464,7 +478,7 @@ fn draw_audio_playback_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) 
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
 
-        let ctrl_col_w = (inner_w * 0.58).clamp(280.0, 380.0);
+        let ctrl_col_w = (inner_w * 0.56).clamp(280.0, 410.0);
 
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -496,6 +510,12 @@ fn draw_audio_playback_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) 
             .as_deref()
             .map(shape_for_egui)
             .unwrap_or_else(|| sys_def.clone());
+        let mon_display = elide_to_px(
+            ui,
+            &selected_mon_label,
+            egui::FontId::proportional(13.0),
+            (ctrl_col_w - 36.0).max(80.0),
+        );
         let mut mon_changed = false;
         let mon_title = tr(lang, "Local Output (Monitor)", "سماعة الاستماع المحلية");
         let mon_sub = tr(
@@ -504,39 +524,45 @@ fn draw_audio_playback_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) 
             "السماعة أو مكبّر الصوت لسماع المقاطع محلياً.",
         );
         setting_row(ui, inner_w, ctrl_col_w, &mon_title, &mon_sub, &theme, |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
-                egui::ComboBox::from_id_salt("monitor_selector")
-                    .selected_text(&selected_mon_label)
-                    .width(ctrl_col_w)
-                    .truncate()
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(
-                                app.state.settings.selected_monitor_name.is_none(),
-                                &sys_def,
-                            )
-                            .clicked()
-                        {
-                            app.state.settings.selected_monitor_name = None;
-                            mon_changed = true;
-                        }
-                        for dev in &app.render_devices {
-                            let active = app.state.settings.selected_monitor_name.as_deref()
-                                == Some(dev.name.as_str());
-                            let clean_name = shape_for_egui(&dev.name);
-                            let lbl = if dev.is_default {
-                                format!("{}  (Default)", clean_name)
-                            } else {
-                                clean_name
-                            };
-                            if ui.selectable_label(active, lbl).clicked() {
-                                app.state.settings.selected_monitor_name = Some(dev.name.clone());
+            ui.allocate_ui_with_layout(
+                Vec2::new(ctrl_col_w, DESKTOP_BTN_H),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(ctrl_col_w);
+                    ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
+                    egui::ComboBox::from_id_salt("monitor_selector")
+                        .selected_text(&mon_display)
+                        .width(ctrl_col_w)
+                        .truncate()
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    app.state.settings.selected_monitor_name.is_none(),
+                                    &sys_def,
+                                )
+                                .clicked()
+                            {
+                                app.state.settings.selected_monitor_name = None;
                                 mon_changed = true;
                             }
-                        }
-                    });
-            });
+                            for dev in &app.render_devices {
+                                let active = app.state.settings.selected_monitor_name.as_deref()
+                                    == Some(dev.name.as_str());
+                                let clean_name = shape_for_egui(&dev.name);
+                                let lbl = if dev.is_default {
+                                    format!("{}  (Default)", clean_name)
+                                } else {
+                                    clean_name
+                                };
+                                if ui.selectable_label(active, lbl).clicked() {
+                                    app.state.settings.selected_monitor_name =
+                                        Some(dev.name.clone());
+                                    mon_changed = true;
+                                }
+                            }
+                        });
+                },
+            );
         });
         if mon_changed {
             let pref = app.state.settings.selected_monitor_name.as_deref();
@@ -1614,6 +1640,36 @@ fn setting_row(
 fn thin_divider(ui: &mut Ui, width: f32, theme: &AppThemeData) {
     let (d, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
     ui.painter().rect_filled(d, Rounding::ZERO, theme.border);
+}
+
+fn elide_to_px(ui: &Ui, text: &str, font: egui::FontId, max_px: f32) -> String {
+    let fits = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+            <= max_px
+    });
+    if fits {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let cand: String = chars[..mid].iter().collect::<String>() + "...";
+        let w = ui.fonts(|f| {
+            f.layout_no_wrap(cand, font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        if w <= max_px {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>() + "..."
 }
 
 fn return_ch_label(n: u32) -> &'static str {

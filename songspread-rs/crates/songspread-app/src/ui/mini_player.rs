@@ -73,7 +73,7 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 Vec2::new(full_w, full.bottom() - bar_rect.bottom()),
             );
 
-            let right_w = 326.0_f32.min((full_w * 0.36).max(260.0));
+            let right_w = 396.0_f32.min((full_w * 0.42).max(290.0));
             let center_w = 196.0_f32;
             let center_x = (row_rect.center().x - center_w * 0.5)
                 .clamp(row_rect.left() + 170.0, (row_rect.right() - right_w - center_w - 8.0).max(row_rect.left() + 170.0));
@@ -257,10 +257,12 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
             right_ui.set_clip_rect(right_rect);
             right_ui.spacing_mut().interact_size.y = 18.0;
             right_ui.spacing_mut().button_padding = Vec2::new(2.0, 1.0);
-            let slider_col_w = ((right_rect.width() - 42.0) * 0.5).clamp(112.0, 140.0);
-            let slider_w = (slider_col_w - 44.0).max(58.0);
+            // Generous 14px spacing between Mic mix, Headset, and Mini-HUD button so labels NEVER collide or clip!
+            let col_gap = 14.0_f32;
+            let slider_col_w = ((right_rect.width() - 28.0 - col_gap * 2.0) * 0.5).clamp(120.0, 162.0);
+            let slider_w = (slider_col_w - 60.0).max(58.0);
             right_ui.spacing_mut().slider_width = slider_w;
-            right_ui.spacing_mut().item_spacing.x = 6.0;
+            right_ui.spacing_mut().item_spacing.x = col_gap;
 
             let mut inj_on = app.state.settings.injection_enabled;
             let mut sv = app.state.settings.stream_volume;
