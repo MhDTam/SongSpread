@@ -113,11 +113,13 @@ fn enumerate_endpoints(is_capture: bool) -> Vec<AudioDeviceInfo> {
                 let guid = extract_guid(&id);
                 let is_default = default_id.as_deref() == Some(id.as_str());
                 let lower = name.to_ascii_lowercase();
+                // Only classify actual VB-Cable / Virtual Audio Cable loopback devices as virtual cables;
+                // virtual mixer microphones (e.g. SteelSeries Sonar, Voicemeeter, Wave Link) are real
+                // Native APO targets and MUST remain visible even when Legacy VB-Cable Mode is off!
                 let is_virtual_cable = lower.contains("vb-audio")
                     || lower.contains("cable input")
                     || lower.contains("cable output")
-                    || lower.contains("virtual audio")
-                    || lower.contains("voicemeeter");
+                    || lower.contains("virtual audio cable");
                 let apo_attached_stage = if is_capture {
                     detect_attached_stage(&guid)
                 } else {
