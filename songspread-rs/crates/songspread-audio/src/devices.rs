@@ -45,6 +45,9 @@ pub struct ApoSystemStatus {
     /// `true` when an updated `songspread_apo.dll` sits next to `songspread.exe` and differs
     /// from the currently installed `C:\Windows\System32\songspread_apo.dll`.
     pub dll_update_available: bool,
+    /// Number of OTHER active capture microphones that also have SongSpread APO attached
+    /// (can cause double-injection comb-filtering / muffled audio if > 0!).
+    pub extra_attached_mics: usize,
     pub disable_protected_audiodg: bool,
     pub attached_stage: Option<String>,
     pub ipc_connected: bool,
@@ -168,6 +171,8 @@ pub fn query_registry_apo_status(device_guid: Option<&str>) -> ApoSystemStatus {
     .unwrap_or(0)
         != 0;
     let attached_stage = device_guid.and_then(|g| detect_attached_stage(&extract_guid(g)));
+    let target_guid = device_guid.map(extract_guid);
+    let extra_attached_mics = count_other_attached_capture_devices(target_guid.as_deref());
     let dll_update_available = if dll_exists && attached_stage.is_some() {
         check_sibling_apo_dll_differs(dll_path.as_deref())
     } else {
@@ -179,10 +184,23 @@ pub fn query_registry_apo_status(device_guid: Option<&str>) -> ApoSystemStatus {
         dll_path,
         dll_exists,
         dll_update_available,
+        extra_attached_mics,
         disable_protected_audiodg,
         attached_stage,
         ..Default::default()
     }
+}
+
+fn count_other_attached_capture_devices(selected_guid: Option<&str>) -> usize {
+    let caps = enumerate_capture_devices();
+    caps.iter()
+        .filter(|d| {
+            d.apo_attached_stage.is_some()
+                && selected_guid
+                    .map(|g| !d.guid.eq_ignore_ascii_case(g))
+                    .unwrap_or(false)
+        })
+        .count()
 }
 
 fn check_sibling_apo_dll_differs(installed_path: Option<&str>) -> bool {

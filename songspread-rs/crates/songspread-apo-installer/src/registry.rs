@@ -228,6 +228,12 @@ pub fn attach_to_capture_device(
     );
     let fx_path = format!("{dev_path}\\FxProperties");
 
+    // CRITICAL: Enforce single-mic exclusivity!
+    // If our APO is also attached to another capture device (e.g. both a physical USB mic AND
+    // a virtual mixer mic like SteelSeries Sonar / Voicemeeter), audio gets injected TWICE with
+    // ~25ms delay + voice-AI filtering -> severe comb-filtering ("muffled / choked" sound!).
+    detach_other_capture_devices(&guid);
+
     // Fast no-op check: if this exact stage is already attached and DisableProtectedAudioDG is already 1,
     // skip restarting Audiosrv altogether so virtual audio routers (SteelSeries GG Sonar, etc.) aren't touched!
     let prev_status = query_device_status(device_guid);
@@ -327,6 +333,27 @@ pub fn attach_to_capture_device(
     }
 
     Ok(())
+}
+
+/// Automatically detach SongSpread APO from every OTHER capture endpoint besides `keep_guid`
+/// so double-injection (physical mic + virtual mic chain) can NEVER happen!
+fn detach_other_capture_devices(keep_guid: &str) {
+    const CAPTURE_ROOT: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture";
+    for other_guid in list_subkeys(CAPTURE_ROOT) {
+        if other_guid.eq_ignore_ascii_case(keep_guid) {
+            continue;
+        }
+        let other_fx = format!("{CAPTURE_ROOT}\\{other_guid}\\FxProperties");
+        if detect_attached_stage(&other_fx).is_some() {
+            if take_hklm_registry_ownership(&other_fx).is_ok() {
+                let restored = restore_fx_properties_backup(&other_guid, &other_fx).unwrap_or(false);
+                if !restored {
+                    let _ = remove_our_clsid_from_fx(&other_fx);
+                }
+                let _ = reload_single_capture_endpoint(&other_guid);
+            }
+        }
+    }
 }
 
 /// Detach our APO from a Capture endpoint and restore its original OEM FxProperties backup.

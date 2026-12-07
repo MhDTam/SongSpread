@@ -1112,21 +1112,37 @@ fn show_update_banner(app: &mut SongSpreadApp, ui: &mut egui::Ui, ctx: &egui::Co
                 });
         }
         _ => {
-            // If an app update brought a newer songspread_apo.dll, offer 1-click audio engine upgrade
-            if app.apo_status.dll_update_available && !app.apo_dll_banner_dismissed {
+            // If APO is attached to multiple mics simultaneously (causes muffled/comb-filtered audio!)
+            // or a newer songspread_apo.dll is ready, offer a 1-click fix/upgrade banner.
+            let has_dup_mic = app.apo_status.extra_attached_mics > 0;
+            if (has_dup_mic || app.apo_status.dll_update_available) && !app.apo_dll_banner_dismissed
+            {
                 let theme = app.theme();
                 let lang = app.lang();
+                let border_col = if has_dup_mic {
+                    theme.warning
+                } else {
+                    theme.primary
+                };
                 egui::Frame::none()
                     .fill(theme.surface)
-                    .stroke(Stroke::new(1.0_f32, theme.primary))
+                    .stroke(Stroke::new(1.0_f32, border_col))
                     .inner_margin(egui::Margin::symmetric(16.0, 8.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let msg = tr(
-                                lang,
-                                "Audio engine quality upgrade ready — click Apply to update the mic driver",
-                                "يتوفر تحديث لتحسين جودة محرك الصوت — اضغط تطبيق لتحديث محرك المايك",
-                            );
+                            let msg = if has_dup_mic {
+                                tr(
+                                    lang,
+                                    "Duplicate APO detected on another mic (causes muffled audio) — click Fix to clean it up",
+                                    "تم اكتشاف تفعيل مزدوج على مايك آخر (يسبب كتم/خنق الصوت) — اضغط إصلاح للتنظيف فوراً",
+                                )
+                            } else {
+                                tr(
+                                    lang,
+                                    "Audio engine quality upgrade ready — click Apply to update the mic driver",
+                                    "يتوفر تحديث لتحسين جودة محرك الصوت — اضغط تطبيق لتحديث محرك المايك",
+                                )
+                            };
                             ui.label(
                                 RichText::new(msg)
                                     .size(12.5)
@@ -1140,8 +1156,12 @@ fn show_update_banner(app: &mut SongSpreadApp, ui: &mut egui::Ui, ctx: &egui::Co
                                 {
                                     app.apo_dll_banner_dismissed = true;
                                 }
-                                let apply_lbl = tr(lang, "Apply", "تطبيق");
-                                if crate::ui::widgets::primary_btn(ui, &apply_lbl, 88.0, &theme)
+                                let apply_lbl = if has_dup_mic {
+                                    tr(lang, "Fix now", "إصلاح الآن")
+                                } else {
+                                    tr(lang, "Apply", "تطبيق")
+                                };
+                                if crate::ui::widgets::primary_btn(ui, &apply_lbl, 96.0, &theme)
                                     .clicked()
                                 {
                                     app.activate_selected_mic_one_click();

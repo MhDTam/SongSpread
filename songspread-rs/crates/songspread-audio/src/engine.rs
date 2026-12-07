@@ -12,7 +12,7 @@ use songspread_ipc::{soft_clip, IpcRingBuffer};
 use crate::decoder::{decode_audio_file, DecodedClip};
 use crate::devices::{query_registry_apo_status, ApoSystemStatus};
 use crate::loopback::LoopbackMirrorHandle;
-use crate::resampler::{hermite4, StereoResampler};
+use crate::resampler::{sinc16_stereo, StereoResampler};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackStatus {
@@ -49,14 +49,17 @@ pub struct PlayRequest {
 struct ActiveVoice {
     _clip_id: String,
     clip: DecodedClip,
-    /// Current playback frame position in `clip.sample_rate` units (fractional for resampling).
+    /// Current playback frame position in `clip.sample_rate` units for the monitor stream.
     pos_frames: f64,
+    /// Independent direct playback cursor for the APO broadcast stream (zero double resampling!).
+    apo_pos_frames: f64,
     start_frame: usize,
     end_frame: usize,
     gain: f32,
     loop_single: bool,
     /// Micro-fade counter (`0..fade_in_frames`) for click-free playback starts even on mid-wave trims.
     played_out_frames: u32,
+    apo_played_out_frames: u32,
 }
 
 /// Lock-free single-producer single-consumer stereo float ring buffer for Mirror / VB-Cable streams.
@@ -463,6 +466,7 @@ impl AudioEngine {
         };
 
         let mut was_injecting = false;
+        let mut apo_frame_accum: f64 = 0.0;
         let mut render_block = move |frame_count: usize, out_stereo: &mut Vec<f32>| -> bool {
             shared.monitor_cb_ticks.fetch_add(1, Ordering::Relaxed);
 
@@ -483,6 +487,30 @@ impl AudioEngine {
                 return false;
             }
 
+            // Determine live APO mic sample rate BEFORE rendering voices so we can render
+            // a true Direct Single-Pass APO buffer (100% bit-exact when clip_sr == apo_sr!).
+            let mode = *shared.injection_mode.lock();
+            let inj_enabled = shared.injection_enabled.load(Ordering::Relaxed);
+            let apo_sr_opt: Option<u32> = if mode == InjectionMode::NativeApo && inj_enabled {
+                shared
+                    .ipc
+                    .try_lock()
+                    .and_then(|g| g.as_ref().map(|b| b.get_apo_sample_rate()))
+            } else {
+                None
+            };
+            let need_direct_apo = matches!(apo_sr_opt, Some(sr) if sr != sample_rate && sr > 0);
+            let apo_target_sr = apo_sr_opt.unwrap_or(sample_rate);
+            let apo_frames = if need_direct_apo {
+                apo_frame_accum += (frame_count as f64) * (apo_target_sr as f64) / (sample_rate as f64);
+                let n = apo_frame_accum.floor() as usize;
+                apo_frame_accum -= n as f64;
+                n
+            } else {
+                apo_frame_accum = 0.0;
+                0
+            };
+
             {
                 let mut voices = shared.voices.lock();
                 if voices.is_empty() {
@@ -500,6 +528,10 @@ impl AudioEngine {
 
                 out_stereo.clear();
                 out_stereo.resize(frame_count * 2, 0.0);
+                if need_direct_apo {
+                    apo_scratch.clear();
+                    apo_scratch.resize(apo_frames * 2, 0.0);
+                }
 
                 let mut i = 0;
                 while i < voices.len() {
@@ -519,10 +551,12 @@ impl AudioEngine {
                         continue;
                     }
 
-                    let step = v.clip.sample_rate as f64 / sample_rate as f64;
+                    let clip_sr = v.clip.sample_rate;
+                    let step = clip_sr as f64 / sample_rate as f64;
                     let fade_in_frames = ((sample_rate as u32) * 3 / 1000).max(48);
                     let mut finished = false;
 
+                    // Render Monitor path using studio 16-tap Windowed-Sinc (bit-exact when clip_sr == sample_rate)
                     for f in 0..frame_count {
                         let idx0 = v.pos_frames.floor() as usize;
                         if idx0 >= end_f {
@@ -533,29 +567,8 @@ impl AudioEngine {
                                 break;
                             }
                         }
-                        let cur_idx = (v.pos_frames.floor() as usize).clamp(start_f, end_f - 1);
-                        let frac = (v.pos_frames - cur_idx as f64) as f32;
-
-                        // 4-point Cubic Hermite (Catmull-Rom) interpolation for studio-clean treble
-                        let i0 = cur_idx.saturating_sub(1).max(start_f);
-                        let i1 = cur_idx;
-                        let i2 = (cur_idx + 1).min(end_f - 1);
-                        let i3 = (cur_idx + 2).min(end_f - 1);
-
-                        let raw_l = hermite4(
-                            src[i0 * 2],
-                            src[i1 * 2],
-                            src[i2 * 2],
-                            src[i3 * 2],
-                            frac,
-                        );
-                        let raw_r = hermite4(
-                            src[i0 * 2 + 1],
-                            src[i1 * 2 + 1],
-                            src[i2 * 2 + 1],
-                            src[i3 * 2 + 1],
-                            frac,
-                        );
+                        let (raw_l, raw_r) =
+                            sinc16_stereo(src, start_f, end_f, v.pos_frames, clip_sr, sample_rate);
 
                         // Smooth 3ms anti-click fade-in at clip start
                         let env = if v.played_out_frames < fade_in_frames {
@@ -570,6 +583,43 @@ impl AudioEngine {
                         out_stereo[f * 2 + 1] += raw_r * g;
                         v.pos_frames += step;
                         any_active = true;
+                    }
+
+                    // Direct Single-Pass APO path when monitor SR != mic APO SR (ZERO double resampling!)
+                    if need_direct_apo {
+                        let apo_step = clip_sr as f64 / apo_target_sr as f64;
+                        let apo_fade = ((apo_target_sr) * 3 / 1000).max(48);
+                        for f in 0..apo_frames {
+                            let idx0 = v.apo_pos_frames.floor() as usize;
+                            if idx0 >= end_f {
+                                if v.loop_single || shared.loop_single.load(Ordering::Relaxed) {
+                                    v.apo_pos_frames = start_f as f64;
+                                } else {
+                                    break;
+                                }
+                            }
+                            let (raw_l, raw_r) = sinc16_stereo(
+                                src,
+                                start_f,
+                                end_f,
+                                v.apo_pos_frames,
+                                clip_sr,
+                                apo_target_sr,
+                            );
+                            let env = if v.apo_played_out_frames < apo_fade {
+                                v.apo_played_out_frames += 1;
+                                v.apo_played_out_frames as f32 / apo_fade as f32
+                            } else {
+                                1.0
+                            };
+                            let g = v.gain * env;
+                            apo_scratch[f * 2] += raw_l * g;
+                            apo_scratch[f * 2 + 1] += raw_r * g;
+                            v.apo_pos_frames += apo_step;
+                        }
+                    } else {
+                        v.apo_pos_frames = v.pos_frames;
+                        v.apo_played_out_frames = v.played_out_frames;
                     }
 
                     if is_last {
@@ -624,8 +674,7 @@ impl AudioEngine {
                     .store(st_peak.to_bits(), Ordering::Relaxed);
             }
 
-            // 1. Feed Native Rust APO Shared Memory IPC (0ms latency!)
-            let mode = *shared.injection_mode.lock();
+            // 1. Feed Native Rust APO Shared Memory IPC (0ms latency, Direct Single-Pass!)
             if mode == InjectionMode::NativeApo {
                 if let Some(ipc) = shared.ipc.try_lock() {
                     if let Some(ipc_buf) = ipc.as_ref() {
@@ -635,14 +684,22 @@ impl AudioEngine {
                         ipc_buf.set_mic_gain(mic_gain);
 
                         if inj_enabled && any_active {
-                            let apo_sr = ipc_buf.get_apo_sample_rate();
-                            apo_resampler.resample_into(
-                                out_stereo,
-                                sample_rate,
-                                apo_sr,
-                                &mut apo_scratch,
-                            );
-                            ipc_buf.write_stereo_frames(&apo_scratch);
+                            if need_direct_apo {
+                                ipc_buf.write_stereo_frames(&apo_scratch);
+                            } else {
+                                let apo_sr = ipc_buf.get_apo_sample_rate();
+                                if apo_sr == sample_rate {
+                                    ipc_buf.write_stereo_frames(out_stereo);
+                                } else {
+                                    apo_resampler.resample_into(
+                                        out_stereo,
+                                        sample_rate,
+                                        apo_sr,
+                                        &mut apo_scratch,
+                                    );
+                                    ipc_buf.write_stereo_frames(&apo_scratch);
+                                }
+                            }
                             ipc_buf.set_injecting(true, false);
                             was_injecting = true;
                         } else {
@@ -1213,11 +1270,13 @@ impl AudioEngine {
             _clip_id: req.clip_id.clone(),
             clip: clip.clone(),
             pos_frames: start_frame as f64,
+            apo_pos_frames: start_frame as f64,
             start_frame,
             end_frame,
             gain,
             loop_single: req.loop_single,
             played_out_frames: 0,
+            apo_played_out_frames: 0,
         };
 
         let mode = *shared.playback_mode.lock();
@@ -1324,7 +1383,9 @@ impl AudioEngine {
         let mut voices = self.shared.voices.lock();
         if let Some(v) = voices.last_mut() {
             let target_f = (ms as f64 * v.clip.sample_rate as f64) / 1000.0;
-            v.pos_frames = target_f.clamp(v.start_frame as f64, v.end_frame as f64);
+            let clamped = target_f.clamp(v.start_frame as f64, v.end_frame as f64);
+            v.pos_frames = clamped;
+            v.apo_pos_frames = clamped;
             self.shared.primary_pos_ms.store(ms, Ordering::Relaxed);
         }
     }
