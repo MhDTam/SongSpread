@@ -97,15 +97,15 @@ fn show_media_controls_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32)
     let lang = app.lang();
     let gh = app.state.global_hotkeys.clone();
 
-    let rows: [(&str, String, MediaHotkeyKind, Option<HotkeyCombo>); 8] = [
-        ("⏯", tr(lang, "Play / Pause", "تشغيل / إيقاف مؤقت"), MediaHotkeyKind::PlayPause, gh.play_pause),
-        ("⏹", tr(lang, "Stop All Sounds", "إيقاف جميع الأصوات"), MediaHotkeyKind::StopAll, gh.stop_all),
-        ("⏭", tr(lang, "Play Next Sound", "تشغيل المقطع التالي"), MediaHotkeyKind::NextClip, gh.next_clip),
-        ("⏮", tr(lang, "Play Previous Sound", "تشغيل المقطع السابق"), MediaHotkeyKind::PreviousClip, gh.previous_clip),
-        ("🔊", tr(lang, "Headset Volume Up (+10%)", "رفع صوت السماعة (+10%)"), MediaHotkeyKind::MonitorVolumeUp, gh.monitor_volume_up),
-        ("🔉", tr(lang, "Headset Volume Down (-10%)", "خفض صوت السماعة (-10%)"), MediaHotkeyKind::MonitorVolumeDown, gh.monitor_volume_down),
-        ("🎙", tr(lang, "Mic Stream Volume Up (+10%)", "رفع صوت البث (+10%)"), MediaHotkeyKind::StreamVolumeUp, gh.stream_volume_up),
-        ("🎙", tr(lang, "Mic Stream Volume Down (-10%)", "خفض صوت البث (-10%)"), MediaHotkeyKind::StreamVolumeDown, gh.stream_volume_down),
+    let rows: [(crate::ui::icons::Icon, String, MediaHotkeyKind, Option<HotkeyCombo>); 8] = [
+        (crate::ui::icons::Icon::Play, tr(lang, "Play / Pause", "تشغيل / إيقاف مؤقت"), MediaHotkeyKind::PlayPause, gh.play_pause),
+        (crate::ui::icons::Icon::Stop, tr(lang, "Stop All Sounds", "إيقاف جميع الأصوات"), MediaHotkeyKind::StopAll, gh.stop_all),
+        (crate::ui::icons::Icon::Next, tr(lang, "Play Next Sound", "تشغيل المقطع التالي"), MediaHotkeyKind::NextClip, gh.next_clip),
+        (crate::ui::icons::Icon::Prev, tr(lang, "Play Previous Sound", "تشغيل المقطع السابق"), MediaHotkeyKind::PreviousClip, gh.previous_clip),
+        (crate::ui::icons::Icon::Headphones, tr(lang, "Headset Volume Up (+10%)", "رفع صوت السماعة (+10%)"), MediaHotkeyKind::MonitorVolumeUp, gh.monitor_volume_up),
+        (crate::ui::icons::Icon::Headphones, tr(lang, "Headset Volume Down (-10%)", "خفض صوت السماعة (-10%)"), MediaHotkeyKind::MonitorVolumeDown, gh.monitor_volume_down),
+        (crate::ui::icons::Icon::Mic, tr(lang, "Mic Stream Volume Up (+10%)", "رفع صوت البث (+10%)"), MediaHotkeyKind::StreamVolumeUp, gh.stream_volume_up),
+        (crate::ui::icons::Icon::Mic, tr(lang, "Mic Stream Volume Down (-10%)", "خفض صوت البث (-10%)"), MediaHotkeyKind::StreamVolumeDown, gh.stream_volume_down),
     ];
 
     let mut clear_kind: Option<MediaHotkeyKind> = None;
@@ -192,11 +192,11 @@ fn show_media_controls_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32)
                         );
 
                         let lp = ui.painter().with_clip_rect(left_rect);
-                        lp.text(
+                        crate::ui::icons::paint_icon(
+                            &lp,
                             Pos2::new(left_rect.left() + 8.0, left_rect.center().y),
-                            egui::Align2::CENTER_CENTER,
+                            13.5,
                             icon,
-                            egui::FontId::proportional(13.0),
                             theme.primary,
                         );
                         lp.text(
@@ -215,18 +215,22 @@ fn show_media_controls_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32)
                         r_ui.spacing_mut().item_spacing.x = 6.0;
 
                         if combo.is_some() {
-                            if r_ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("🗑").size(12.5).color(theme.error),
-                                    )
-                                    .fill(theme.surface_variant)
-                                    .stroke(Stroke::new(1.0_f32, theme.border))
-                                    .rounding(Rounding::same(DESKTOP_RADIUS))
-                                    .min_size(Vec2::new(30.0, DESKTOP_BTN_H)),
-                                )
-                                .clicked()
-                            {
+                            let (tr_r, tr_resp) =
+                                r_ui.allocate_exact_size(Vec2::new(30.0, DESKTOP_BTN_H), Sense::click());
+                            r_ui.painter().rect(
+                                tr_r,
+                                Rounding::same(DESKTOP_RADIUS),
+                                if tr_resp.hovered() { theme.card_hover } else { theme.surface_variant },
+                                Stroke::new(1.0_f32, theme.border),
+                            );
+                            crate::ui::icons::paint_icon(
+                                r_ui.painter(),
+                                tr_r.center(),
+                                13.0,
+                                crate::ui::icons::Icon::Trash,
+                                theme.error,
+                            );
+                            if tr_resp.clicked() {
                                 clear_kind = Some(kind);
                             }
                         } else {
@@ -295,7 +299,14 @@ fn show_clips_hotkeys_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32) 
         ui.centered_and_justified(|ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.label(RichText::new("⌨").size(40.0).color(theme.text_hint));
+                let (kr, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                crate::ui::icons::paint_icon(
+                    ui.painter(),
+                    kr.center(),
+                    32.0,
+                    crate::ui::icons::Icon::Keyboard,
+                    theme.text_hint,
+                );
                 ui.add_space(10.0);
                 ui.label(
                     RichText::new(tr(
@@ -311,8 +322,8 @@ fn show_clips_hotkeys_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32) 
                 ui.label(
                     RichText::new(tr(
                         lang,
-                        "Click the ⌨ icon on any sound in the Soundboard to bind a key.",
-                        "اضغط على أيقونة ⌨ بجانب أي مقطع في لوحة الأصوات لتعيين اختصار.",
+                        "Click the Hotkey icon on any sound in the Soundboard to bind a key.",
+                        "اضغط على أيقونة الاختصار بجانب أي مقطع في لوحة الأصوات لتعيين زر.",
                     ))
                     .size(12.5)
                     .color(theme.text_hint),
@@ -373,17 +384,25 @@ fn show_clips_hotkeys_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32) 
                         );
                         ui.painter()
                             .rect_filled(icon_r, Rounding::same(6.0), col);
-                        ui.painter().text(
-                            icon_r.center(),
-                            egui::Align2::CENTER_CENTER,
-                            if clip.emoji.is_empty() {
-                                "♪"
-                            } else {
-                                &clip.emoji
-                            },
-                            egui::FontId::proportional(13.5),
-                            fg,
-                        );
+                        if !clip.emoji.is_empty()
+                            && clip.emoji.chars().all(|c| (c as u32) < 0x2000 && !c.is_control())
+                        {
+                            ui.painter().text(
+                                icon_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                &clip.emoji,
+                                egui::FontId::proportional(13.5),
+                                fg,
+                            );
+                        } else {
+                            crate::ui::icons::paint_icon(
+                                ui.painter(),
+                                icon_r.center(),
+                                13.0,
+                                crate::ui::icons::Icon::Sounds,
+                                fg,
+                            );
+                        }
 
                         let text_clip = Rect::from_min_max(
                             Pos2::new(icon_r.right() + 10.0, left_rect.top()),
@@ -404,16 +423,22 @@ fn show_clips_hotkeys_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32) 
                         );
                         r_ui.spacing_mut().item_spacing.x = 6.0;
 
-                        if r_ui
-                            .add(
-                                egui::Button::new(RichText::new("🗑").size(12.5).color(theme.error))
-                                    .fill(theme.surface_variant)
-                                    .stroke(Stroke::new(1.0_f32, theme.border))
-                                    .rounding(Rounding::same(DESKTOP_RADIUS))
-                                    .min_size(Vec2::new(30.0, DESKTOP_BTN_H)),
-                            )
-                            .clicked()
-                        {
+                        let (tr_r, tr_resp) =
+                            r_ui.allocate_exact_size(Vec2::new(30.0, DESKTOP_BTN_H), Sense::click());
+                        r_ui.painter().rect(
+                            tr_r,
+                            Rounding::same(DESKTOP_RADIUS),
+                            if tr_resp.hovered() { theme.card_hover } else { theme.surface_variant },
+                            Stroke::new(1.0_f32, theme.border),
+                        );
+                        crate::ui::icons::paint_icon(
+                            r_ui.painter(),
+                            tr_r.center(),
+                            13.0,
+                            crate::ui::icons::Icon::Trash,
+                            theme.error,
+                        );
+                        if tr_resp.clicked() {
                             clear_id = Some(clip.id.clone());
                         }
                         if secondary_btn(&mut r_ui, &lbl_change, 68.0, &theme).clicked() {

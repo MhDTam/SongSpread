@@ -151,7 +151,11 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
 
-        let mode_w = 248.0_f32;
+        let mode_w = if app.state.settings.vb_cable_enabled {
+            248.0_f32
+        } else {
+            136.0_f32
+        };
         let (top_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 30.0), Sense::hover());
         let title_r = Rect::from_min_size(
             top_r.min,
@@ -162,10 +166,17 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             Vec2::new(mode_w, 30.0),
         );
 
+        crate::ui::icons::paint_icon(
+            ui.painter(),
+            Pos2::new(title_r.left() + 8.0, title_r.center().y),
+            14.0,
+            crate::ui::icons::Icon::Mic,
+            theme.primary,
+        );
         ui.painter().with_clip_rect(title_r).text(
-            Pos2::new(title_r.left(), title_r.center().y),
+            Pos2::new(title_r.left() + 24.0, title_r.center().y),
             egui::Align2::LEFT_CENTER,
-            tr(lang, "🎙  Microphone Injection", "🎙  حقن الصوت عبر المايك"),
+            tr(lang, "Microphone Injection", "حقن الصوت عبر المايك"),
             egui::FontId::proportional(14.5),
             theme.text_primary,
         );
@@ -175,32 +186,48 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                 .max_rect(mode_r)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        egui::Frame::none()
-            .fill(theme.surface_variant)
-            .stroke(Stroke::new(1.0_f32, theme.border))
-            .rounding(Rounding::same(DESKTOP_RADIUS))
-            .inner_margin(egui::Margin::same(2.0))
-            .show(&mut m_ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let is_apo =
-                        app.state.settings.injection_mode == InjectionModeSetting::NativeApo;
-                    let m_apo = tr(lang, "⚡ Rust APO (0ms)", "⚡ APO فوري (0ms)");
-                    let m_vc = tr(lang, "🔌 VB-Cable", "🔌 كابل افتراضي");
-                    if seg_btn(ui, &m_apo, is_apo, 126.0, 24.0, &theme) && !is_apo {
-                        app.state.settings.injection_mode = InjectionModeSetting::NativeApo;
-                        app.engine.stop_virtual_cable_routing();
-                        app.engine.set_injection_mode(InjectionMode::NativeApo);
-                        app.state.save();
-                    }
-                    if seg_btn(ui, &m_vc, !is_apo, 112.0, 24.0, &theme) && is_apo {
-                        app.state.settings.injection_mode = InjectionModeSetting::VirtualCable;
-                        app.engine.set_injection_mode(InjectionMode::VirtualCable);
-                        app.apply_vc_routing();
-                        app.state.save();
-                    }
+        if app.state.settings.vb_cable_enabled {
+            egui::Frame::none()
+                .fill(theme.surface_variant)
+                .stroke(Stroke::new(1.0_f32, theme.border))
+                .rounding(Rounding::same(DESKTOP_RADIUS))
+                .inner_margin(egui::Margin::same(2.0))
+                .show(&mut m_ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let is_apo =
+                            app.state.settings.injection_mode == InjectionModeSetting::NativeApo;
+                        let m_apo = tr(lang, "Rust APO (0ms)", "APO فوري (0ms)");
+                        let m_vc = tr(lang, "VB-Cable", "كابل افتراضي");
+                        if seg_btn(ui, &m_apo, is_apo, 126.0, 24.0, &theme) && !is_apo {
+                            app.state.settings.injection_mode = InjectionModeSetting::NativeApo;
+                            app.engine.stop_virtual_cable_routing();
+                            app.engine.set_injection_mode(InjectionMode::NativeApo);
+                            app.state.save();
+                        }
+                        if seg_btn(ui, &m_vc, !is_apo, 112.0, 24.0, &theme) && is_apo {
+                            app.state.settings.injection_mode = InjectionModeSetting::VirtualCable;
+                            app.engine.set_injection_mode(InjectionMode::VirtualCable);
+                            app.apply_vc_routing();
+                            app.state.save();
+                        }
+                    });
                 });
-            });
+        } else {
+            egui::Frame::none()
+                .fill(theme.primary_subtle)
+                .stroke(Stroke::new(1.0_f32, theme.border_active))
+                .rounding(Rounding::same(DESKTOP_RADIUS))
+                .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                .show(&mut m_ui, |ui| {
+                    ui.label(
+                        RichText::new(tr(lang, "Native APO (0ms)", "APO فوري (0ms)"))
+                            .size(11.5)
+                            .strong()
+                            .color(theme.primary_light),
+                    );
+                });
+        }
 
         ui.add_space(10.0);
         draw_injection_status_banner(app, ui, inner_w);
@@ -232,7 +259,12 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                 .selected_text(&selected_mic_label)
                 .width(combo_w - 8.0)
                 .show_ui(ui, |ui| {
+                    let show_vc = app.state.settings.vb_cable_enabled;
                     for dev in &app.capture_devices {
+                        let active = selected_id.as_deref() == Some(dev.id.as_str());
+                        if !show_vc && dev.is_virtual_cable && !active {
+                            continue;
+                        }
                         let clean_name = shape_for_egui(&dev.name);
                         let tag = if let Some(st) = &dev.apo_attached_stage {
                             format!("{}  [APO: {}]", clean_name, st.to_uppercase())
@@ -241,7 +273,6 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                         } else {
                             clean_name
                         };
-                        let active = selected_id.as_deref() == Some(dev.id.as_str());
                         if ui.selectable_label(active, tag).clicked() {
                             app.state.settings.selected_mic_id = Some(dev.id.clone());
                             app.state.settings.selected_mic_name = Some(dev.name.clone());
@@ -253,7 +284,7 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             if is_apo {
                 let is_attached = app.apo_status.attached_stage.is_some();
                 if !is_attached {
-                    let lbl = tr(lang, "⚡ Install APO", "⚡ تثبيت APO");
+                    let lbl = tr(lang, "Install APO", "تثبيت APO");
                     if ui
                         .add_enabled(
                             selected_id.is_some(),
@@ -288,7 +319,7 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                         }
                     }
                 } else {
-                    let lbl = tr(lang, "🔊 Test APO Mic", "🔊 اختبار المايك");
+                    let lbl = tr(lang, "Test APO Mic", "اختبار المايك");
                     if secondary_btn(ui, &lbl, action_btn_w, &theme).clicked() {
                         app.engine.wake_apo_probe(selected_name);
                         let m = app.t("Probing microphone for 2s...", "جارٍ اختبار المايك...");
@@ -356,16 +387,26 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
 
-        ui.label(
-            RichText::new(tr(
-                lang,
-                "🎧  Headphones & Playback",
-                "🎧  السماعة والتشغيل",
-            ))
-            .size(14.5)
-            .strong()
-            .color(theme.text_primary),
-        );
+        ui.horizontal(|ui| {
+            let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            crate::ui::icons::paint_icon(
+                ui.painter(),
+                ir.center(),
+                14.0,
+                crate::ui::icons::Icon::Headphones,
+                theme.primary,
+            );
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "Headphones & Playback",
+                    "السماعة والتشغيل",
+                ))
+                .size(14.5)
+                .strong()
+                .color(theme.text_primary),
+            );
+        });
         ui.add_space(8.0);
 
         ui.label(
@@ -669,8 +710,8 @@ fn show_tab_multi_output(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.label(
             RichText::new(tr(
                 lang,
-                "🎧  Low-Latency Audio Mirroring (~10ms · No Stereo Mix Needed)",
-                "🎧  عكس الصوت لعدة سماعات (~10ms · بدون Stereo Mix)",
+                "Low-Latency Audio Mirroring (~10ms · No Stereo Mix Needed)",
+                "عكس الصوت لعدة سماعات (~10ms · بدون Stereo Mix)",
             ))
             .size(14.5)
             .strong()
@@ -700,8 +741,8 @@ fn show_tab_multi_output(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                 ui,
                 &tr(
                     lang,
-                    "🖥  All PC Audio (WASAPI Loopback · ~10ms)",
-                    "🖥  كامل صوت الحاسوب (WASAPI Loopback · ~10ms)",
+                    "All PC Audio (WASAPI Loopback · ~10ms)",
+                    "كامل صوت الحاسوب (WASAPI Loopback · ~10ms)",
                 ),
                 all_pc,
                 btn_w,
@@ -715,7 +756,7 @@ fn show_tab_multi_output(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             }
             if seg_btn(
                 ui,
-                &tr(lang, "🎵  Soundboard Clips Only", "🎵  مقاطع البرنامج فقط"),
+                &tr(lang, "Soundboard Clips Only", "مقاطع البرنامج فقط"),
                 !all_pc,
                 btn_w,
                 DESKTOP_BTN_H,
@@ -919,7 +960,7 @@ fn show_tab_appearance(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.set_max_width(inner_w);
 
         // Language Row right at the top of Appearance!
-        let lang_title = tr(lang, "🌐  Interface Language", "🌐  لغة الواجهة");
+        let lang_title = tr(lang, "Interface Language", "لغة الواجهة");
         let lang_sub = tr(
             lang,
             "Switch instantly between English and Arabic.",
@@ -955,7 +996,7 @@ fn show_tab_appearance(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.add_space(12.0);
 
         ui.label(
-            RichText::new(tr(lang, "🎨  Color Theme", "🎨  ثيم الألوان"))
+            RichText::new(tr(lang, "Color Theme", "ثيم الألوان"))
                 .size(14.5)
                 .strong()
                 .color(theme.text_primary),
@@ -1090,8 +1131,8 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.label(
             RichText::new(tr(
                 lang,
-                "⚡  Zero-Latency Rust APO Engine",
-                "⚡  محرك APO الفوري بلغة Rust",
+                "Zero-Latency Rust APO Engine",
+                "محرك APO الفوري",
             ))
             .size(14.5)
             .strong()
@@ -1115,10 +1156,10 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         let stg_title = tr(lang, "APO Pipeline Stage", "مرحلة حقن APO");
         let stg_sub = tr(
             lang,
-            "MFX is recommended for Windows 10/11 USB & virtual microphones.",
-            "يُنصح بـ MFX لمايكروفونات USB والمايكروفونات الافتراضية على ويندوز.",
+            "Auto picks LFX for USB class mics and MFX for virtual/OEM mics.",
+            "الوضع التلقائي يختار LFX لمايكروفونات USB و MFX للمايكروفونات الافتراضية.",
         );
-        setting_row(ui, inner_w, 260.0, &stg_title, &stg_sub, &theme, |ui| {
+        setting_row(ui, inner_w, 290.0, &stg_title, &stg_sub, &theme, |ui| {
             egui::Frame::none()
                 .fill(theme.surface_variant)
                 .stroke(Stroke::new(1.0_f32, theme.border))
@@ -1128,10 +1169,11 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         for (code, label, w) in [
-                            ("mfx", "MFX ★", 66.0),
-                            ("sfx", "SFX", 56.0),
-                            ("efx", "EFX", 56.0),
-                            ("lfx", "LFX", 56.0),
+                            ("auto", "Auto", 56.0),
+                            ("lfx", "LFX", 52.0),
+                            ("mfx", "MFX", 54.0),
+                            ("sfx", "SFX", 52.0),
+                            ("efx", "EFX", 52.0),
                         ] {
                             let active = app.state.settings.apo_stage == code;
                             if seg_btn(ui, label, active, w, 24.0, &theme) {
@@ -1144,13 +1186,33 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         });
 
         ui.add_space(10.0);
+        let vc_title = tr(lang, "Legacy VB-Cable Mode", "وضع VB-Cable الإضافي");
+        let vc_sub = tr(
+            lang,
+            "Disabled by default. Enable only if you prefer virtual cable routing instead of Native APO.",
+            "معطّل افتراضياً. فعّله فقط إذا كنت تفضل التوجيه عبر VB-Cable بدلاً من APO.",
+        );
+        setting_row(ui, inner_w, 60.0, &vc_title, &vc_sub, &theme, |ui| {
+            let mut en = app.state.settings.vb_cable_enabled;
+            if toggle_switch(ui, &mut en, &theme).changed() {
+                app.state.settings.vb_cable_enabled = en;
+                if !en {
+                    app.state.settings.injection_mode = InjectionModeSetting::NativeApo;
+                    app.engine.stop_virtual_cable_routing();
+                    app.engine.set_injection_mode(InjectionMode::NativeApo);
+                }
+                app.state.save();
+            }
+        });
+
+        ui.add_space(10.0);
         thin_divider(ui, inner_w, &theme);
         ui.add_space(10.0);
 
         // Uniform 30px desktop action buttons
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            let lbl_inst = tr(lang, "⚡ Install & Attach APO", "⚡ تثبيت وربط APO");
+            let lbl_inst = tr(lang, "Install & Attach APO", "تثبيت وربط APO");
             if ui
                 .add_enabled(
                     selected_id.is_some(),
@@ -1183,7 +1245,7 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             }
 
             if st.attached_stage.is_some() {
-                let lbl_test = tr(lang, "🔊 Test APO Mic", "🔊 اختبار المايك");
+                let lbl_test = tr(lang, "Test APO Mic", "اختبار المايك");
                 if secondary_btn(ui, &lbl_test, 126.0, &theme).clicked() {
                     app.engine.wake_apo_probe(selected_name);
                     let m = app.t("Probing microphone for 2s...", "جارٍ اختبار المايك...");
@@ -1208,7 +1270,7 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
                 }
             }
 
-            let lbl_rst = tr(lang, "🔄 Restart Audio", "🔄 إعادة تشغيل الصوت");
+            let lbl_rst = tr(lang, "Restart Audio", "إعادة تشغيل الصوت");
             if secondary_btn(ui, &lbl_rst, 134.0, &theme).clicked() {
                 match launch_installer_elevated("restart-audio") {
                     Ok(()) => {

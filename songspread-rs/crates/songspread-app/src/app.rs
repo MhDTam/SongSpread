@@ -142,6 +142,9 @@ impl SongSpreadApp {
             PlaybackModeSetting::Interrupt => PlaybackMode::Interrupt,
             PlaybackModeSetting::Overlap => PlaybackMode::Overlap,
         });
+        if !state.settings.vb_cable_enabled {
+            state.settings.injection_mode = InjectionModeSetting::NativeApo;
+        }
         engine.set_injection_mode(match state.settings.injection_mode {
             InjectionModeSetting::NativeApo => InjectionMode::NativeApo,
             InjectionModeSetting::VirtualCable => InjectionMode::VirtualCable,
@@ -278,7 +281,7 @@ impl SongSpreadApp {
         self.engine.stop_virtual_cable_routing();
 
         let stage = if self.state.settings.apo_stage.is_empty() {
-            "mfx".to_string()
+            "auto".to_string()
         } else {
             self.state.settings.apo_stage.clone()
         };
@@ -896,7 +899,7 @@ impl eframe::App for SongSpreadApp {
             if hovering_files {
                 let theme = self.theme();
                 let drop_txt = self.t(
-                    "📂  Drop audio files to add to SongSpread",
+                    "Drop audio files to add to SongSpread",
                     "أفلت الملفات الصوتية هنا لإضافتها إلى البرنامج",
                 );
                 egui::Area::new(egui::Id::new("drop_overlay"))

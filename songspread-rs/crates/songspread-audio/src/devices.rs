@@ -175,8 +175,16 @@ pub fn query_registry_apo_status(device_guid: Option<&str>) -> ApoSystemStatus {
         .unwrap_or((None, false));
     let target_guid = device_guid.map(extract_guid);
     let extra_attached_mics = count_other_attached_capture_devices(target_guid.as_deref());
+    // Generic USB class mics (usbaudio.sys) with no OEM modern FX silently ignore MFX and need LFX!
+    let bare_usb_needs_lfx = target_guid
+        .as_deref()
+        .map(|g| attached_stage.as_deref() == Some("mfx") && is_bare_usb_mic_without_modern_fx(g))
+        .unwrap_or(false);
     let dll_update_available = if attached_stage.is_some() {
-        outdated_clsid || !dll_exists || check_sibling_apo_dll_differs(dll_path.as_deref())
+        outdated_clsid
+            || bare_usb_needs_lfx
+            || !dll_exists
+            || check_sibling_apo_dll_differs(dll_path.as_deref())
     } else {
         false
     };
@@ -232,6 +240,32 @@ fn check_sibling_apo_dll_differs(installed_path: Option<&str>) -> bool {
         (Ok(a), Ok(b)) => a != b,
         _ => false,
     }
+}
+
+fn is_bare_usb_mic_without_modern_fx(guid: &str) -> bool {
+    let props_path = format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture\\{guid}\\Properties"
+    );
+    let enumerator =
+        query_sz(&props_path, "{a45c254e-df1c-4efd-8020-67d146a850e0},24").unwrap_or_default();
+    if !enumerator.eq_ignore_ascii_case("USB") {
+        return false;
+    }
+    let backup_path = format!("SOFTWARE\\SongSpread\\Backup\\{guid}");
+    let oem_has_modern = [
+        PKEY_FX_SFX,
+        PKEY_FX_MFX,
+        PKEY_FX_EFX,
+        PKEY_COMP_SFX,
+        PKEY_COMP_MFX,
+        PKEY_COMP_EFX,
+        "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5",
+        "{d3993a3f-99c2-4402-b5ec-a92a0367664b},6",
+        "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7",
+    ]
+    .iter()
+    .any(|k| query_raw_value(&backup_path, k).is_some());
+    !oem_has_modern
 }
 
 pub fn detect_attached_stage(guid: &str) -> Option<String> {

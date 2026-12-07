@@ -190,8 +190,8 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                 } else {
                     format!("{} sound(s) selected", app.selected_clip_ids.len())
                 };
-                let del_lbl = tr(lang, "🗑 Delete Selected", "🗑 حذف المحدد");
-                let ren_lbl = tr(lang, "✏ Rename", "✏ إعادة تسمية");
+                let del_lbl = tr(lang, "Delete Selected", "حذف المحدد");
+                let ren_lbl = tr(lang, "Rename", "إعادة تسمية");
                 let cancel_lbl = tr(lang, "Cancel", "إلغاء");
 
                 egui::Frame::none()
@@ -255,7 +255,8 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(54.0);
-                        ui.label(RichText::new("🎵").size(40.0).color(theme.text_hint));
+                        let (er, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        paint_icon(ui.painter(), er.center(), 32.0, Icon::Sounds, theme.text_hint);
                         ui.add_space(10.0);
                         ui.label(
                             RichText::new(empty_title)
@@ -628,7 +629,7 @@ fn draw_sort_combo(app: &mut SongSpreadApp, ui: &mut Ui) {
     // Exact 30px height to align pixel-for-pixel with Select button and View Toggle!
     ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
     ui.spacing_mut().button_padding = Vec2::new(10.0, 5.0);
-    let cur_sort_txt = format!("⇅ {}", app.state.sort_mode.label_i18n(lang));
+    let cur_sort_txt = app.state.sort_mode.label_i18n(lang);
     egui::ComboBox::from_id_salt("sort_combo")
         .selected_text(cur_sort_txt)
         .width(120.0)
@@ -654,9 +655,9 @@ fn draw_select_btn(app: &mut SongSpreadApp, ui: &mut Ui, clips: &[SoundClip]) {
     let lang = app.lang();
     let all_selected = !clips.is_empty() && app.selected_clip_ids.len() == clips.len();
     let sel_label = if all_selected {
-        tr(lang, "✕ Clear", "✕ إلغاء")
+        tr(lang, "Clear", "إلغاء")
     } else {
-        tr(lang, "☑ Select", "☑ تحديد")
+        tr(lang, "Select", "تحديد")
     };
     if secondary_btn(ui, &sel_label, 84.0, &theme).clicked() {
         if all_selected {
@@ -681,7 +682,7 @@ fn draw_action_controls_rtl(
     draw_sort_combo(app, ui);
     draw_select_btn(app, ui, clips);
     if has_mixer {
-        let mix_lbl = tr(lang, "🎛 Mixer", "🎛 مازج");
+        let mix_lbl = tr(lang, "Mixer", "مازج");
         if secondary_btn(ui, &mix_lbl, 78.0, &theme).clicked() {
             app.show_mixer_dialog = true;
         }
@@ -698,7 +699,7 @@ fn draw_action_controls_ltr(
     let lang = app.lang();
     ui.spacing_mut().item_spacing.x = 8.0;
     if has_mixer {
-        let mix_lbl = tr(lang, "🎛 Mixer", "🎛 مازج");
+        let mix_lbl = tr(lang, "Mixer", "مازج");
         if secondary_btn(ui, &mix_lbl, 78.0, &theme).clicked() {
             app.show_mixer_dialog = true;
         }
@@ -792,7 +793,9 @@ fn draw_list_row(
         paint_icon(&p, icon_rect.center(), 14.0, Icon::Sounds, badge_fg);
     } else if hovered && !multi_select_mode {
         paint_icon(&p, icon_rect.center(), 12.0, Icon::Play, badge_fg);
-    } else if !clip.emoji.is_empty() {
+    } else if !clip.emoji.is_empty()
+        && clip.emoji.chars().all(|c| (c as u32) < 0x2000 && !c.is_control())
+    {
         p.text(
             icon_rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -1016,7 +1019,9 @@ fn draw_grid_card(
         paint_icon(p, icon_r.center(), 14.0, Icon::Sounds, clip_fg);
     } else if hovered {
         paint_icon(p, icon_r.center(), 12.0, Icon::Play, clip_fg);
-    } else if !clip.emoji.is_empty() {
+    } else if !clip.emoji.is_empty()
+        && clip.emoji.chars().all(|c| (c as u32) < 0x2000 && !c.is_control())
+    {
         p.text(
             icon_r.center(),
             egui::Align2::CENTER_CENTER,
@@ -1086,26 +1091,26 @@ fn attach_clip_context_menu(
     action_delete: &mut Option<String>,
 ) {
     resp.context_menu(|ui| {
-        if ui.button(tr(lang, "▶  Play", "▶  تشغيل")).clicked() {
+        if ui.button(tr(lang, "Play", "تشغيل")).clicked() {
             *action_play = Some(clip.id.clone());
             ui.close_menu();
         }
         if ui
-            .button(tr(lang, "✏  Rename / Edit", "✏  إعادة تسمية / تعديل"))
+            .button(tr(lang, "Rename / Edit", "إعادة تسمية / تعديل"))
             .clicked()
         {
             *action_edit = Some(clip.id.clone());
             ui.close_menu();
         }
         if ui
-            .button(tr(lang, "✂  Audio Trimmer", "✂  قص الصوت"))
+            .button(tr(lang, "Audio Trimmer", "قص الصوت"))
             .clicked()
         {
             *action_trim = Some(clip.id.clone());
             ui.close_menu();
         }
         if ui
-            .button(tr(lang, "⌨  Assign Hotkey", "⌨  تعيين اختصار"))
+            .button(tr(lang, "Assign Hotkey", "تعيين اختصار"))
             .clicked()
         {
             *action_hotkey = Some(clip.id.clone());
@@ -1113,7 +1118,7 @@ fn attach_clip_context_menu(
         }
         if !boards.is_empty() {
             ui.menu_button(
-                tr(lang, "🎵  Add to Playlist", "🎵  إضافة إلى قائمة"),
+                tr(lang, "Add to Playlist", "إضافة إلى قائمة"),
                 |ui| {
                     for (bid, bname) in boards {
                         if ui.button(bname).clicked() {
@@ -1127,7 +1132,7 @@ fn attach_clip_context_menu(
         ui.separator();
         if ui
             .button(
-                RichText::new(tr(lang, "🗑  Delete", "🗑  حذف"))
+                RichText::new(tr(lang, "Delete", "حذف"))
                     .color(Color32::from_rgb(0xF8, 0x71, 0x71)),
             )
             .clicked()

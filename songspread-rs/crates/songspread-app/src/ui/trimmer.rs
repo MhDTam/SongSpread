@@ -59,7 +59,7 @@ pub fn show_trimmer_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
             tp.text(
                 Pos2::new(hdr_r.left(), hdr_r.top() + 13.0),
                 egui::Align2::LEFT_CENTER,
-                tr(lang, "✂  Audio Trimmer", "✂  أداة قص الصوت"),
+                tr(lang, "Audio Trimmer", "أداة قص الصوت"),
                 egui::FontId::proportional(18.0),
                 theme.text_primary,
             );
@@ -87,11 +87,11 @@ pub fn show_trimmer_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     theme.card_hover,
                 );
             }
-            ui.painter().text(
+            crate::ui::icons::paint_icon(
+                ui.painter(),
                 close_r.center(),
-                egui::Align2::CENTER_CENTER,
-                "✕",
-                egui::FontId::proportional(13.5),
+                12.0,
+                crate::ui::icons::Icon::Close,
                 if close_resp.hovered() {
                     theme.text_primary
                 } else {
@@ -281,9 +281,9 @@ pub fn show_trimmer_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     let preview_lbl = if modal.previewing
                         && app.engine.status() == PlaybackStatus::Playing
                     {
-                        tr(lang, "⏹ Stop Preview", "⏹ إيقاف المعاينة")
+                        tr(lang, "Stop Preview", "إيقاف المعاينة")
                     } else {
-                        tr(lang, "▶ Preview Trim", "▶ معاينة القص")
+                        tr(lang, "Preview Trim", "معاينة القص")
                     };
                     if secondary_btn(ui, &preview_lbl, 126.0, &theme).clicked() {
                         if modal.previewing && app.engine.status() == PlaybackStatus::Playing {

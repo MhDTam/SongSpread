@@ -53,7 +53,7 @@ fn main() {
             };
             let stage = find_arg(&args, "--stage")
                 .map(|s| ApoStage::from_str(&s))
-                .unwrap_or(ApoStage::Efx);
+                .unwrap_or(ApoStage::Auto);
 
             let outcome = match install_and_register_com(&dll_path) {
                 Ok(o) => o,

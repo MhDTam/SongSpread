@@ -68,7 +68,8 @@ pub fn show_playlists(app: &mut SongSpreadApp, ui: &mut Ui) {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(RichText::new("🎵").size(40.0).color(theme.text_hint));
+                        let (er, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        paint_icon(ui.painter(), er.center(), 32.0, Icon::Playlist, theme.text_hint);
                         ui.add_space(10.0);
                         ui.label(
                             RichText::new(tr(lang, "No playlists yet", "لا توجد قوائم تشغيل بعد"))
@@ -197,7 +198,7 @@ pub fn show_playlists(app: &mut SongSpreadApp, ui: &mut Ui) {
                                     }
                                     resp.context_menu(|ui| {
                                         if ui
-                                            .button(tr(lang, "📂  Open Playlist", "📂  فتح القائمة"))
+                                            .button(tr(lang, "Open Playlist", "فتح القائمة"))
                                             .clicked()
                                         {
                                             open_id = Some(b.id.clone());
@@ -207,8 +208,8 @@ pub fn show_playlists(app: &mut SongSpreadApp, ui: &mut Ui) {
                                             && ui
                                                 .button(tr(
                                                     lang,
-                                                    "⭐  Set as Default",
-                                                    "⭐  تعيين كافتراضي",
+                                                    "Set as Default",
+                                                    "تعيين كافتراضي",
                                                 ))
                                                 .clicked()
                                         {
@@ -218,7 +219,7 @@ pub fn show_playlists(app: &mut SongSpreadApp, ui: &mut Ui) {
                                         ui.separator();
                                         if ui
                                             .button(
-                                                RichText::new(tr(lang, "🗑  Delete", "🗑  حذف"))
+                                                RichText::new(tr(lang, "Delete", "حذف"))
                                                     .color(theme.error),
                                             )
                                             .clicked()

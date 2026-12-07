@@ -9,7 +9,7 @@ use crate::hotkeys::{detect_pressed_media_vk, detect_pressed_numpad_vk, egui_key
 use crate::i18n::{tr, AppLanguage};
 use crate::models::{HotkeyCombo, Soundboard};
 use crate::theme::CLIP_COLOR_PRESETS;
-use crate::ui::icons::{ui_icon, Icon};
+use crate::ui::icons::{paint_icon, ui_icon, Icon};
 use crate::ui::widgets::{
     draw_logo_icon, draw_volume_meter, primary_btn, rtl_text_edit, secondary_btn, toggle_switch,
     DESKTOP_BTN_H, DESKTOP_RADIUS,
@@ -520,7 +520,8 @@ fn show_edit_clip_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
             ui.set_max_width(inner_w);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new("✏").size(16.0).color(theme.primary));
+                let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                paint_icon(ui.painter(), ir.center(), 14.0, Icon::Edit, theme.primary);
                 ui.label(
                     RichText::new(tr(lang, "Rename / Edit Sound", "إعادة تسمية وتعديل المقطع"))
                         .size(16.5)
@@ -557,7 +558,7 @@ fn show_edit_clip_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new(tr(lang, "Icon / Emoji", "أيقونة"))
+                        RichText::new(tr(lang, "Short Tag", "رمز مختصر"))
                             .size(11.5)
                             .color(theme.text_secondary),
                     );
@@ -565,7 +566,7 @@ fn show_edit_clip_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     ui.add(
                         egui::TextEdit::singleline(&mut modal.emoji)
                             .desired_width(104.0)
-                            .hint_text("🔥 / 🎺"),
+                            .hint_text("A1 / FX"),
                     );
                 });
             });
@@ -844,7 +845,8 @@ fn show_hotkey_capture_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.multiply_opacity(m_alpha);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("⌨").size(28.0).color(theme.primary));
+                let (kr, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                paint_icon(ui.painter(), kr.center(), 24.0, Icon::Keyboard, theme.primary);
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(tr(
@@ -921,8 +923,8 @@ fn show_volume_mixer_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 ui.label(
                     RichText::new(tr(
                         lang,
-                        "🎛  Audio Mirror Mixer",
-                        "🎛  مازج السماعات الإضافية",
+                        "Audio Mirror Mixer",
+                        "مازج السماعات الإضافية",
                     ))
                     .size(16.5)
                     .strong()

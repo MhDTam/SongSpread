@@ -53,6 +53,7 @@ const BACKUP_ROOT: &str = "SOFTWARE\\SongSpread\\Backup";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApoStage {
+    Auto,
     Lfx,
     Mfx,
     Sfx,
@@ -62,6 +63,7 @@ pub enum ApoStage {
 impl ApoStage {
     pub fn from_str(s: &str) -> Self {
         match s.to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
             "lfx" => Self::Lfx,
             "sfx" => Self::Sfx,
             "efx" => Self::Efx,
@@ -71,6 +73,7 @@ impl ApoStage {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Lfx => "lfx",
             Self::Mfx => "mfx",
             Self::Sfx => "sfx",
@@ -82,7 +85,7 @@ impl ApoStage {
         match self {
             Self::Lfx => (PKEY_FX_LFX, "", ""),
             Self::Efx => (PKEY_FX_EFX, PKEY_COMP_EFX, PKEY_MODES_EFX),
-            Self::Mfx => (PKEY_FX_MFX, PKEY_COMP_MFX, PKEY_MODES_MFX),
+            Self::Auto | Self::Mfx => (PKEY_FX_MFX, PKEY_COMP_MFX, PKEY_MODES_MFX),
             Self::Sfx => (PKEY_FX_SFX, PKEY_COMP_SFX, PKEY_MODES_SFX),
         }
     }
@@ -308,11 +311,6 @@ pub fn attach_to_capture_device(
     // Fast no-op check: ONLY skip reload if the EXACT CURRENT CLSID is already attached at this stage
     let prev_exact_stage = detect_exact_current_stage(&fx_path);
     let prev_status = query_device_status(device_guid);
-    let already_attached_same_stage = prev_status.disable_protected_audiodg
-        && prev_exact_stage
-            .as_deref()
-            .map(|s| s.eq_ignore_ascii_case(stage.name()))
-            .unwrap_or(false);
 
     // Take ownership of the endpoint key first so we can create FxProperties if missing!
     take_hklm_registry_ownership(&dev_path)?;
@@ -325,6 +323,17 @@ pub fn attach_to_capture_device(
 
     // Backup original OEM FxProperties ONCE before modifying anything
     backup_fx_properties_if_missing(&guid, &fx_path)?;
+
+    // Resolve effective APO stage:
+    // Generic Windows USB Audio Class mics (`usbaudio.sys`, e.g. Fifine/Yeti/HyperX) do NOT
+    // advertise KSPROPERTY_AUDIOSIGNALPROCESSING_MODES and silently ignore MFX — they require LFX!
+    // Virtual mixers & OEM drivers (SteelSeries Sonar, Realtek HD) with modern FX use MFX.
+    let effective_stage = resolve_effective_stage(&guid, &dev_path, stage);
+    let already_attached_same_stage = prev_status.disable_protected_audiodg
+        && prev_exact_stage
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case(effective_stage.name()))
+            .unwrap_or(false);
 
     // First clean any previous SongSpread attachment from all stages so we NEVER run twice
     // or mix legacy LFX with modern SFX/MFX/EFX keys!
@@ -342,8 +351,8 @@ pub fn attach_to_capture_device(
         let _ = set_sz(&fx_path, PKEY_FX_UI, WINDOWS_FX_UI_CLSID);
     }
 
-    if stage == ApoStage::Lfx {
-        // Pure Legacy LFX mode (Equalizer APO LFX/GFX style): works on 100% of USB & virtual mics!
+    if effective_stage == ApoStage::Lfx {
+        // Pure Legacy LFX mode (Equalizer APO LFX/GFX style): works on 100% of bare USB class mics!
         // Must NOT have conflicting modern ProcessingModes keys alongside LFX.
         let _ = delete_value(&fx_path, PKEY_MODES_SFX);
         let _ = delete_value(&fx_path, PKEY_MODES_MFX);
@@ -351,7 +360,7 @@ pub fn attach_to_capture_device(
         set_sz(&fx_path, PKEY_FX_LFX, APO_CLSID_STR)?;
     } else {
         // Modern SFX / MFX / EFX stage
-        let (single_key, comp_key, modes_key) = stage.keys();
+        let (single_key, comp_key, modes_key) = effective_stage.keys();
 
         if let Some(mut existing_multi) = query_multi_sz(&fx_path, comp_key) {
             if !existing_multi
@@ -403,6 +412,42 @@ pub fn attach_to_capture_device(
     }
 
     Ok(())
+}
+
+/// Decide whether a capture endpoint should use Legacy `LFX` or Modern `MFX`:
+/// Generic Windows USB Audio Class (`usbaudio.sys`) mics without OEM modern FX keys in their
+/// original backup silently ignore `MFX` on Windows 10/11 — they require `LFX`!
+fn resolve_effective_stage(guid: &str, dev_path: &str, requested: ApoStage) -> ApoStage {
+    match requested {
+        ApoStage::Lfx | ApoStage::Sfx | ApoStage::Efx => requested,
+        ApoStage::Auto | ApoStage::Mfx => {
+            let props_path = format!("{dev_path}\\Properties");
+            let enumerator = query_sz(&props_path, "{a45c254e-df1c-4efd-8020-67d146a850e0},24")
+                .unwrap_or_default();
+            let is_usb = enumerator.eq_ignore_ascii_case("USB");
+
+            let backup_path = format!("{BACKUP_ROOT}\\{guid}");
+            let oem_has_modern_fx = [
+                PKEY_FX_SFX,
+                PKEY_FX_MFX,
+                PKEY_FX_EFX,
+                PKEY_COMP_SFX,
+                PKEY_COMP_MFX,
+                PKEY_COMP_EFX,
+                PKEY_MODES_SFX,
+                PKEY_MODES_MFX,
+                PKEY_MODES_EFX,
+            ]
+            .iter()
+            .any(|k| query_raw_value(&backup_path, k).is_some());
+
+            if is_usb && !oem_has_modern_fx {
+                ApoStage::Lfx
+            } else {
+                ApoStage::Mfx
+            }
+        }
+    }
 }
 
 /// Automatically detach SongSpread APO from every OTHER capture endpoint besides `keep_guid`

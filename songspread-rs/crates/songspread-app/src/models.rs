@@ -166,7 +166,7 @@ pub struct AudioSettings {
     pub monitor_enabled: bool,
     pub injection_enabled: bool,
     pub injection_mode: InjectionModeSetting,
-    /// "efx", "mfx", or "sfx"
+    /// "auto", "lfx", "mfx", "sfx", or "efx"
     pub apo_stage: String,
     pub selected_mic_id: Option<String>,
     pub selected_mic_name: Option<String>,
@@ -190,6 +190,9 @@ pub struct AudioSettings {
     /// Automatically bind keyboard hardware media keys (Play/Pause, Stop, Next, Prev) to SongSpread.
     #[serde(default = "default_true")]
     pub hardware_media_keys: bool,
+    /// Optional legacy VB-Cable routing mode (disabled by default; Native APO is primary).
+    #[serde(default)]
+    pub vb_cable_enabled: bool,
 }
 
 impl Default for AudioSettings {
@@ -201,7 +204,7 @@ impl Default for AudioSettings {
             monitor_enabled: true,
             injection_enabled: true,
             injection_mode: InjectionModeSetting::NativeApo,
-            apo_stage: "mfx".to_string(),
+            apo_stage: "auto".to_string(),
             selected_mic_id: None,
             selected_mic_name: None,
             selected_monitor_name: None,
@@ -218,6 +221,7 @@ impl Default for AudioSettings {
             language: AppLanguage::En,
             language_chosen: false,
             hardware_media_keys: true,
+            vb_cable_enabled: false,
         }
     }
 }
