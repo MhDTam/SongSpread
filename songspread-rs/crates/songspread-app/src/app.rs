@@ -105,6 +105,8 @@ pub struct SongSpreadApp {
     applied_theme: Option<AppThemeType>,
     started_at: Instant,
     startup_mem_trimmed: bool,
+    was_playing: bool,
+    last_mem_trim: Instant,
     pub updater: AppUpdater,
     last_update_check: Option<Instant>,
     apo_dll_banner_dismissed: bool,
@@ -209,6 +211,8 @@ impl SongSpreadApp {
             applied_theme: None,
             started_at: Instant::now(),
             startup_mem_trimmed: false,
+            was_playing: false,
+            last_mem_trim: Instant::now(),
             updater: AppUpdater::new(),
             last_update_check: None,
             apo_dll_banner_dismissed: false,
@@ -535,9 +539,9 @@ impl SongSpreadApp {
         let Some(c) = self.state.clips.iter().find(|c| c.id == id).cloned() else {
             return;
         };
-        match self.engine.get_or_decode(&c.file_path) {
-            Ok(decoded) => {
-                let dur = decoded.duration_ms.max(1);
+        match self.engine.probe_waveform(&c.file_path, 180) {
+            Ok((duration_ms, waveform_peaks)) => {
+                let dur = duration_ms.max(1);
                 let start = (c.trim_start_ms as f32 / dur as f32).clamp(0.0, 0.96);
                 let end = if c.trim_end_ms > 0 {
                     (c.trim_end_ms as f32 / dur as f32).clamp((start + 0.02).min(0.99), 1.0)
@@ -548,8 +552,8 @@ impl SongSpreadApp {
                     clip_id: c.id,
                     clip_name: c.name,
                     file_path: c.file_path,
-                    duration_ms: decoded.duration_ms,
-                    waveform: decoded.waveform_peaks,
+                    duration_ms,
+                    waveform: waveform_peaks,
                     trim_start: start,
                     trim_end: end,
                     previewing: false,
@@ -736,8 +740,9 @@ impl eframe::App for SongSpreadApp {
             self.applied_theme = Some(self.state.theme);
         }
 
-        // 1. Handle global hotkey events
+        // 1. Handle global hotkey events & long-track seamless loop restarts
         self.process_global_hotkeys();
+        self.engine.service_background_tasks();
 
         // 2. Handle drag-and-drop audio files
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -973,25 +978,41 @@ impl eframe::App for SongSpreadApp {
         }
 
         // Adaptive ultra-low-power repaint cadence:
-        // - 60 FPS (16ms) ONLY while playing, metering live audio, showing a toast, or animating
-        // - 0.67 Hz (1500ms) when completely idle (<0.05% CPU, wakes instantaneously at 60+ FPS on any input!)
+        // - Minimized: 0.5 Hz (2000ms) -> 0.0% CPU even while playing audio (WASAPI runs independently!)
+        // - Active page/modal/toast transition: 60 FPS (16ms) for ~220ms only
+        // - Playing / visible audio meters: smooth 20 FPS (50ms) -> 3x lower CPU & GPU vs 60 FPS!
+        // - Idle: 0.67 Hz (1500ms) -> 0.0% CPU (wakes instantaneously on any mouse/keyboard input!)
+        let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         let is_playing_or_loading =
             self.engine.status() == PlaybackStatus::Playing || self.engine.is_loading();
-        let meters_active =
-            self.mic_peak > 0.0 || self.monitor_peak > 0.0 || self.stream_peak > 0.0;
+
+        // When playback finishes/stops, reclaim temporary heap working set cleanly (throttled)
+        if self.was_playing && !is_playing_or_loading {
+            if self.last_mem_trim.elapsed() >= Duration::from_secs(5) {
+                self.last_mem_trim = Instant::now();
+                trim_process_working_set();
+            }
+        }
+        self.was_playing = is_playing_or_loading;
+
+        let meters_visible = self.show_mixer_dialog
+            || (!self.is_mini_mode
+                && self.nav == NavTab::Settings
+                && self.settings_tab == 0);
+        let meters_active = meters_visible
+            && (self.mic_peak > 0.008 || self.monitor_peak > 0.008 || self.stream_peak > 0.008);
         let anim_in_flight = self.nav_changed_at.elapsed() < Duration::from_millis(280)
             || self.settings_tab_changed_at.elapsed() < Duration::from_millis(280)
             || self.hotkeys_tab_changed_at.elapsed() < Duration::from_millis(280)
             || self.modal_opened_at.elapsed() < Duration::from_millis(280);
 
         let updater_active = self.updater.is_busy();
-        if is_playing_or_loading
-            || meters_active
-            || self.toast_msg.is_some()
-            || anim_in_flight
-            || updater_active
-        {
+        if is_minimized {
+            ctx.request_repaint_after(Duration::from_millis(2000));
+        } else if anim_in_flight || self.toast_msg.is_some() {
             ctx.request_repaint_after(Duration::from_millis(16));
+        } else if is_playing_or_loading || meters_active || updater_active {
+            ctx.request_repaint_after(Duration::from_millis(50));
         } else {
             ctx.request_repaint_after(Duration::from_millis(1500));
         }

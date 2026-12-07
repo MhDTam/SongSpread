@@ -213,33 +213,56 @@ fn count_other_attached_capture_devices(selected_guid: Option<&str>) -> usize {
         .count()
 }
 
+fn fnv1a_file(path: &Path) -> Option<(u64, u64)> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some((bytes.len() as u64, h))
+}
+
 fn check_sibling_apo_dll_differs(installed_path: Option<&str>) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static SIBLING_SIG: OnceLock<Option<(u64, u64)>> = OnceLock::new();
+    static INST_CACHE: OnceLock<Mutex<(String, u64, bool)>> = OnceLock::new();
+
     let Some(inst) = installed_path else {
         return false;
     };
-    let Some(sibling) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("songspread_apo.dll")))
-    else {
+    let Some(sib_sig) = *SIBLING_SIG.get_or_init(|| {
+        let sibling = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("songspread_apo.dll")))?;
+        fnv1a_file(&sibling)
+    }) else {
         return false;
     };
-    if !sibling.is_file() {
-        return false;
-    }
+
     let inst_path = Path::new(inst);
-    if !inst_path.is_file() {
+    let Ok(meta) = std::fs::metadata(inst_path) else {
         return false;
-    }
-    // Fast size mismatch check first, then byte comparison
-    if let (Ok(m1), Ok(m2)) = (std::fs::metadata(&sibling), std::fs::metadata(inst_path)) {
-        if m1.len() != m2.len() {
-            return true;
+    };
+    let inst_len = meta.len();
+
+    // Fast path: cached result when installed path + file size haven't changed (ZERO disk reads!)
+    let cache_lock = INST_CACHE.get_or_init(|| Mutex::new((String::new(), 0, false)));
+    if let Ok(g) = cache_lock.lock() {
+        if g.0 == inst && g.1 == inst_len {
+            return g.2;
         }
     }
-    match (std::fs::read(&sibling), std::fs::read(inst_path)) {
-        (Ok(a), Ok(b)) => a != b,
-        _ => false,
+
+    let differs = if inst_len != sib_sig.0 {
+        true
+    } else {
+        fnv1a_file(inst_path).map(|sig| sig != sib_sig).unwrap_or(false)
+    };
+    if let Ok(mut g) = cache_lock.lock() {
+        *g = (inst.to_string(), inst_len, differs);
     }
+    differs
 }
 
 fn is_bare_usb_mic_without_modern_fx(guid: &str) -> bool {

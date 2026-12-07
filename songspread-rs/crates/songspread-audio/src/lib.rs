@@ -5,7 +5,8 @@ pub mod loopback;
 pub mod resampler;
 
 pub use decoder::{
-    decode_audio_file, probe_duration_ms, stream_decode_audio_file, DecodedClip, ProgressivePcm,
+    decode_audio_file, probe_duration_ms, probe_waveform_and_duration, stream_decode_audio_file,
+    DecodedClip, ProgressivePcm,
 };
 pub use devices::{
     enumerate_capture_devices, enumerate_render_devices, launch_installer_elevated,

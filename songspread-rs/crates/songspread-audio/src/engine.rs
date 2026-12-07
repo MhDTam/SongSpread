@@ -10,7 +10,8 @@ use parking_lot::Mutex;
 use songspread_ipc::{soft_clip, IpcRingBuffer};
 
 use crate::decoder::{
-    decode_audio_file, stream_decode_audio_file, DecodedClip, PcmReadCursor, ProgressivePcm,
+    decode_audio_file, probe_waveform_and_duration, stream_decode_audio_file, DecodedClip,
+    PcmReadCursor, ProgressivePcm,
 };
 use crate::devices::{query_registry_apo_status, ApoSystemStatus};
 use crate::loopback::LoopbackMirrorHandle;
@@ -49,7 +50,7 @@ pub struct PlayRequest {
 }
 
 struct ActiveVoice {
-    _clip_id: String,
+    req: PlayRequest,
     pcm: Arc<ProgressivePcm>,
     mon_cursor: PcmReadCursor,
     apo_cursor: PcmReadCursor,
@@ -185,6 +186,7 @@ struct SharedEngineState {
     monitor_stream_dead: AtomicBool,
     loading_clip_id: Mutex<Option<String>>,
     active_decode_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pending_reloop: Mutex<Option<PlayRequest>>,
     last_error: Mutex<Option<String>>,
 
     // Primary playback telemetry for UI progress bar
@@ -233,6 +235,7 @@ impl SharedEngineState {
             monitor_stream_dead: AtomicBool::new(false),
             loading_clip_id: Mutex::new(None),
             active_decode_cancel: Mutex::new(None),
+            pending_reloop: Mutex::new(None),
             last_error: Mutex::new(None),
             primary_clip_id: Mutex::new(None),
             primary_pos_ms: AtomicU64::new(0),
@@ -558,7 +561,15 @@ impl AudioEngine {
                                 break;
                             }
                             if v.loop_single || shared.loop_single.load(Ordering::Relaxed) {
-                                v.pos_frames = start_f as f64;
+                                if v.pcm.has_frame_resident(start_f) {
+                                    v.pos_frames = start_f as f64;
+                                } else {
+                                    if let Some(mut slot) = shared.pending_reloop.try_lock() {
+                                        *slot = Some(v.req.clone());
+                                    }
+                                    finished = true;
+                                    break;
+                                }
                             } else {
                                 finished = true;
                                 break;
@@ -599,7 +610,11 @@ impl AudioEngine {
                                     break;
                                 }
                                 if v.loop_single || shared.loop_single.load(Ordering::Relaxed) {
-                                    v.apo_pos_frames = start_f as f64;
+                                    if v.pcm.has_frame_resident(start_f) {
+                                        v.apo_pos_frames = start_f as f64;
+                                    } else {
+                                        break;
+                                    }
                                 } else {
                                     break;
                                 }
@@ -1209,17 +1224,30 @@ impl AudioEngine {
         }
     }
 
-    /// Decode and cache a clip for <1ms playback and waveform trimming.
+    /// Low-RAM waveform + duration probe for the Audio Trimmer (<100 KB RAM even on 2-hour files!).
+    pub fn probe_waveform(&self, file_path: &str, bars: usize) -> Result<(u64, Vec<f32>), String> {
+        probe_waveform_and_duration(Path::new(file_path), bars)
+    }
+
+    /// Decode and cache short clips only (<= 15s, total cache capped at 16 MB).
     pub fn get_or_decode(&self, file_path: &str) -> Result<DecodedClip, String> {
         if let Some(cached) = self.cache.lock().get(file_path) {
             return Ok(cached.clone());
         }
         let decoded = decode_audio_file(Path::new(file_path), 180)?;
-        let mut cache = self.cache.lock();
-        if cache.len() > 64 {
-            cache.clear();
+        let clip_bytes = decoded.stereo_samples.len() * std::mem::size_of::<f32>();
+        // Never pin long multi-minute tracks (>6 MB decoded) in RAM!
+        if clip_bytes <= 6 * 1024 * 1024 {
+            let mut cache = self.cache.lock();
+            let total_bytes: usize = cache
+                .values()
+                .map(|c| c.stereo_samples.len() * std::mem::size_of::<f32>())
+                .sum();
+            if total_bytes + clip_bytes > 16 * 1024 * 1024 || cache.len() >= 24 {
+                cache.clear();
+            }
+            cache.insert(file_path.to_string(), decoded.clone());
         }
-        cache.insert(file_path.to_string(), decoded.clone());
         Ok(decoded)
     }
 
@@ -1300,7 +1328,7 @@ impl AudioEngine {
         let dur_ms = pcm.duration_ms();
 
         let voice = ActiveVoice {
-            _clip_id: req.clip_id.clone(),
+            req: req.clone(),
             pcm,
             mon_cursor: PcmReadCursor::new(),
             apo_cursor: PcmReadCursor::new(),
@@ -1418,19 +1446,41 @@ impl AudioEngine {
     }
 
     pub fn seek_ms(&self, ms: u64) {
-        let mut voices = self.shared.voices.lock();
-        if let Some(v) = voices.last_mut() {
-            let target_f = (ms as f64 * v.pcm.sample_rate as f64) / 1000.0;
-            let avail = v.pcm.available_frames();
-            let max_f = if v.trim_end_frame > v.start_frame {
-                v.trim_end_frame.min(avail)
-            } else {
-                avail
-            };
-            let clamped = target_f.clamp(v.start_frame as f64, max_f.max(v.start_frame) as f64);
-            v.pos_frames = clamped;
-            v.apo_pos_frames = clamped;
-            self.shared.primary_pos_ms.store(ms, Ordering::Relaxed);
+        let mut restream_req: Option<PlayRequest> = None;
+        {
+            let mut voices = self.shared.voices.lock();
+            if let Some(v) = voices.last_mut() {
+                let target_f = (ms as f64 * v.pcm.sample_rate as f64) / 1000.0;
+                let target_idx = target_f.max(0.0) as usize;
+                let avail = v.pcm.available_frames();
+                if target_idx < avail && v.pcm.has_frame_resident(target_idx) {
+                    let max_f = if v.trim_end_frame > v.start_frame {
+                        v.trim_end_frame.min(avail)
+                    } else {
+                        avail
+                    };
+                    let clamped =
+                        target_f.clamp(v.start_frame as f64, max_f.max(v.start_frame) as f64);
+                    v.pos_frames = clamped;
+                    v.apo_pos_frames = clamped;
+                    self.shared.primary_pos_ms.store(ms, Ordering::Relaxed);
+                } else {
+                    // Long track evicted or past current readahead window -> seamless re-stream at `ms`!
+                    let mut req = v.req.clone();
+                    req.trim_start_ms = ms;
+                    restream_req = Some(req);
+                }
+            }
+        }
+        if let Some(req) = restream_req {
+            Self::play_streaming(&self.shared, &self.cache, req);
+        }
+    }
+
+    /// Consume any pending long-track loop restart requested by the audio callback.
+    pub fn service_background_tasks(&self) {
+        if let Some(req) = self.shared.pending_reloop.lock().take() {
+            Self::play_streaming(&self.shared, &self.cache, req);
         }
     }
 

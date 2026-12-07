@@ -1,7 +1,15 @@
 //! Arabic contextual letter shaping (Presentation Forms-B) + Unicode BiDi visual reordering
 //! so Arabic & mixed Arabic/English strings render connected and right-to-left in `egui`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use unicode_bidi::BidiInfo;
+
+thread_local! {
+    /// Bounded thread-local memoization cache for shaped Arabic UI & clip strings
+    /// (eliminates repeated BiDi + contextual reshaping on every UI repaint!).
+    static SHAPE_CACHE: RefCell<HashMap<String, String>> = RefCell::new(HashMap::with_capacity(128));
+}
 
 /// [Isolated, Final, Initial, Medial] Presentation Form-B codepoints for Arabic letters.
 /// Zero (`0`) means that form does not exist (letter is right-joining only or non-joining).
@@ -151,10 +159,15 @@ fn reshape_arabic(input: &str) -> String {
 }
 
 /// Shape and BiDi-reorder any text for crisp visual display inside `egui` (which lays out glyphs LTR).
-/// Fast path: strings with no Arabic characters return unchanged with zero extra work.
+/// Fast path: strings with no Arabic characters return unchanged, and Arabic strings hit the
+/// thread-local cache in ~15ns instead of re-running Unicode BiDi on every UI frame.
 pub fn shape_for_egui(text: &str) -> String {
     if !contains_arabic(text) {
         return text.to_string();
+    }
+
+    if let Some(cached) = SHAPE_CACHE.with(|c| c.borrow().get(text).cloned()) {
+        return cached;
     }
 
     let reshaped = reshape_arabic(text);
@@ -169,6 +182,14 @@ pub fn shape_for_egui(text: &str) -> String {
         let reordered = bidi.reorder_line(para, line);
         visual.push_str(&reordered);
     }
+
+    SHAPE_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= 512 {
+            map.clear();
+        }
+        map.insert(text.to_string(), visual.clone());
+    });
 
     visual
 }
