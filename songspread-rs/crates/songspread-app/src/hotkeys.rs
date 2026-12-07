@@ -60,6 +60,7 @@ pub struct GlobalHotkeyManager {
     update_tx: Sender<SyncPayload>,
     event_rx: Receiver<HotkeyAction>,
     failed_labels: Arc<Mutex<Vec<String>>>,
+    nav_queue: Arc<Mutex<Vec<PlayRequest>>>,
     last_payload: Mutex<Option<SyncPayload>>,
     paused: AtomicBool,
 }
@@ -71,6 +72,8 @@ impl GlobalHotkeyManager {
         let (tid_tx, tid_rx) = mpsc::channel::<u32>();
         let failed_labels = Arc::new(Mutex::new(Vec::<String>::new()));
         let failed_t = Arc::clone(&failed_labels);
+        let nav_queue = Arc::new(Mutex::new(Vec::<PlayRequest>::new()));
+        let nav_queue_t = Arc::clone(&nav_queue);
 
         thread::spawn(move || unsafe {
             let tid = windows::Win32::System::Threading::GetCurrentThreadId();
@@ -135,7 +138,15 @@ impl GlobalHotkeyManager {
                     let id = msg.wParam.0 as i32;
                     if let Some(action) = active.get(&id).cloned() {
                         // Execute audio action IMMEDIATELY even if window is minimized!
-                        execute_action_direct(&controller, &clip_requests, &action);
+                        // Use the visible sorted/filtered queue for Next/Prev/PlayPause so
+                        // hardware media keys (Corsair, etc.) & hotkeys match the UI 1:1.
+                        let nav_snapshot = nav_queue_t.lock().clone();
+                        let nav_slice: &[PlayRequest] = if nav_snapshot.is_empty() {
+                            &clip_requests
+                        } else {
+                            &nav_snapshot
+                        };
+                        execute_action_direct(&controller, &clip_requests, nav_slice, &action);
                         // Also notify UI thread for volume persistence & visual feedback
                         let _ = event_tx.send(action);
                         ctx.request_repaint();
@@ -154,9 +165,21 @@ impl GlobalHotkeyManager {
             update_tx,
             event_rx,
             failed_labels,
+            nav_queue,
             last_payload: Mutex::new(None),
             paused: AtomicBool::new(false),
         }
+    }
+
+    /// Update the ordered playback queue used by Next/Previous/PlayPause hotkeys so it always
+    /// matches the visible UI sort order, active playlist, and search filter — without needing
+    /// to unregister/re-register Win32 hotkeys.
+    pub fn sync_nav_queue(&self, ordered_clips: &[SoundClip], settings: &AudioSettings) {
+        let queue: Vec<PlayRequest> = ordered_clips
+            .iter()
+            .map(|clip| clip_to_play_request(clip, settings))
+            .collect();
+        *self.nav_queue.lock() = queue;
     }
 
     pub fn sync_bindings(
@@ -236,15 +259,7 @@ impl GlobalHotkeyManager {
 
         let mut clip_requests = Vec::with_capacity(clips.len());
         for clip in clips {
-            clip_requests.push(PlayRequest {
-                clip_id: clip.id.clone(),
-                file_path: clip.file_path.clone(),
-                trim_start_ms: clip.trim_start_ms,
-                trim_end_ms: clip.trim_end_ms,
-                volume_db: clip.volume_db,
-                normalize: clip.is_normalized || settings.normalization_enabled,
-                loop_single: settings.loop_single,
-            });
+            clip_requests.push(clip_to_play_request(clip, settings));
             if let Some(ref c) = clip.hotkey {
                 bindings.push(HotkeyBinding {
                     id: next_id,
@@ -315,9 +330,46 @@ impl Drop for GlobalHotkeyManager {
     }
 }
 
+fn clip_to_play_request(clip: &SoundClip, settings: &AudioSettings) -> PlayRequest {
+    PlayRequest {
+        clip_id: clip.id.clone(),
+        file_path: clip.file_path.clone(),
+        trim_start_ms: clip.trim_start_ms,
+        trim_end_ms: clip.trim_end_ms,
+        volume_db: clip.volume_db,
+        normalize: clip.is_normalized || settings.normalization_enabled,
+        loop_single: settings.loop_single,
+    }
+}
+
+fn next_index_in_queue(queue: &[PlayRequest], current_id: Option<&str>) -> Option<usize> {
+    if queue.is_empty() {
+        return None;
+    }
+    Some(
+        current_id
+            .and_then(|id| queue.iter().position(|r| r.clip_id == id))
+            .map(|i| (i + 1) % queue.len())
+            .unwrap_or(0),
+    )
+}
+
+fn prev_index_in_queue(queue: &[PlayRequest], current_id: Option<&str>) -> Option<usize> {
+    if queue.is_empty() {
+        return None;
+    }
+    Some(
+        match current_id.and_then(|id| queue.iter().position(|r| r.clip_id == id)) {
+            Some(0) | None => queue.len() - 1,
+            Some(i) => i - 1,
+        },
+    )
+}
+
 fn execute_action_direct(
     controller: &PlaybackController,
     clip_requests: &[PlayRequest],
+    nav_requests: &[PlayRequest],
     action: &HotkeyAction,
 ) {
     match action {
@@ -332,38 +384,22 @@ fn execute_action_direct(
         HotkeyAction::PlayPause => match controller.status() {
             PlaybackStatus::Playing | PlaybackStatus::Paused => controller.toggle_pause(),
             PlaybackStatus::Idle => {
-                if let Some(first) = clip_requests.first() {
+                if let Some(first) = nav_requests.first() {
                     controller.play(first.clone());
                 }
             }
         },
         HotkeyAction::NextClip => {
-            if clip_requests.is_empty() {
-                return;
-            }
             let cur = controller.current_clip_id();
-            let idx = cur
-                .and_then(|id| clip_requests.iter().position(|r| r.clip_id == id))
-                .map(|i| (i + 1) % clip_requests.len())
-                .unwrap_or(0);
-            controller.play(clip_requests[idx].clone());
+            if let Some(idx) = next_index_in_queue(nav_requests, cur.as_deref()) {
+                controller.play(nav_requests[idx].clone());
+            }
         }
         HotkeyAction::PreviousClip => {
-            if clip_requests.is_empty() {
-                return;
-            }
             let cur = controller.current_clip_id();
-            let idx = cur
-                .and_then(|id| clip_requests.iter().position(|r| r.clip_id == id))
-                .map(|i| {
-                    if i == 0 {
-                        clip_requests.len() - 1
-                    } else {
-                        i - 1
-                    }
-                })
-                .unwrap_or(0);
-            controller.play(clip_requests[idx].clone());
+            if let Some(idx) = prev_index_in_queue(nav_requests, cur.as_deref()) {
+                controller.play(nav_requests[idx].clone());
+            }
         }
         // Volume updates are applied & persisted on the UI thread (and we wake UI via repaint)
         HotkeyAction::MonitorVolumeUp
@@ -560,5 +596,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_nav_queue_next_prev_matches_sorted_order() {
+        let mk = |id: &str| PlayRequest {
+            clip_id: id.to_string(),
+            file_path: format!("{id}.mp3"),
+            trim_start_ms: 0,
+            trim_end_ms: 0,
+            volume_db: 0.0,
+            normalize: false,
+            loop_single: false,
+        };
+        // UI displays newest-first: top = newest, middle, bottom = oldest
+        let ui_queue = vec![mk("newest"), mk("middle"), mk("oldest")];
+        assert_eq!(next_index_in_queue(&ui_queue, Some("newest")), Some(1)); // moves DOWN to middle
+        assert_eq!(next_index_in_queue(&ui_queue, Some("middle")), Some(2)); // moves DOWN to oldest
+        assert_eq!(next_index_in_queue(&ui_queue, Some("oldest")), Some(0)); // wraps to top
+        assert_eq!(prev_index_in_queue(&ui_queue, Some("middle")), Some(0)); // moves UP to newest
+        assert_eq!(prev_index_in_queue(&ui_queue, Some("newest")), Some(2)); // wraps to bottom
+        assert_eq!(prev_index_in_queue(&ui_queue, None), Some(2));
     }
 }

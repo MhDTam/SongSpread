@@ -535,6 +535,7 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                         if !board.clip_ids.contains(&clip_id) {
                             board.clip_ids.push(clip_id);
                             app.state.save();
+                            app.sync_hotkey_nav_queue();
                             let msg = app.t("Added to playlist", "تمت الإضافة إلى قائمة التشغيل");
                             app.toast(msg);
                         }

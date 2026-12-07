@@ -98,6 +98,7 @@ pub struct SongSpreadApp {
     // Soft micro-animation transition clocks
     pub nav_changed_at: Instant,
     last_nav_key: (NavTab, Option<String>),
+    last_nav_queue_key: (Option<String>, SortMode, String),
     pub settings_tab_changed_at: Instant,
     pub hotkeys_tab_changed_at: Instant,
     pub modal_opened_at: Instant,
@@ -169,10 +170,8 @@ impl SongSpreadApp {
             let _ = engine.add_mirror_device(mirror_name, g);
         }
 
-        // Sync global hotkeys
-        hotkeys.sync_bindings(&state.global_hotkeys, &state.clips, &state.settings);
-
         let apo_status = engine.poll_apo_status(state.settings.selected_mic_id.as_deref());
+        let initial_sort = state.sort_mode;
 
         let mut app = Self {
             state,
@@ -204,6 +203,7 @@ impl SongSpreadApp {
             toast_msg: None,
             nav_changed_at: Instant::now() - Duration::from_secs(2),
             last_nav_key: (NavTab::AllSounds, None),
+            last_nav_queue_key: (None, initial_sort, String::new()),
             settings_tab_changed_at: Instant::now() - Duration::from_secs(2),
             hotkeys_tab_changed_at: Instant::now() - Duration::from_secs(2),
             modal_opened_at: Instant::now() - Duration::from_secs(2),
@@ -217,6 +217,9 @@ impl SongSpreadApp {
             last_update_check: None,
             apo_dll_banner_dismissed: false,
         };
+
+        // Sync global hotkeys + ordered visible navigation queue (Newest / SortMode / Playlist)
+        app.resync_hotkeys();
 
         if app.state.settings.injection_mode == InjectionModeSetting::VirtualCable {
             app.apply_vc_routing();
@@ -497,6 +500,12 @@ impl SongSpreadApp {
             &self.state.clips,
             &self.state.settings,
         );
+        self.sync_hotkey_nav_queue();
+    }
+
+    pub fn sync_hotkey_nav_queue(&self) {
+        let ordered = self.filtered_clips();
+        self.hotkeys.sync_nav_queue(&ordered, &self.state.settings);
     }
 
     pub fn delete_clips(&mut self, ids: &HashSet<String>) {
@@ -741,6 +750,17 @@ impl eframe::App for SongSpreadApp {
         }
 
         // 1. Handle global hotkey events & long-track seamless loop restarts
+        if self.last_nav_queue_key.0 != self.opened_playlist_id
+            || self.last_nav_queue_key.1 != self.state.sort_mode
+            || self.last_nav_queue_key.2 != self.search_query
+        {
+            self.last_nav_queue_key = (
+                self.opened_playlist_id.clone(),
+                self.state.sort_mode,
+                self.search_query.clone(),
+            );
+            self.sync_hotkey_nav_queue();
+        }
         self.process_global_hotkeys();
         self.engine.service_background_tasks();
 

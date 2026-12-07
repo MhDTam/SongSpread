@@ -71,7 +71,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "MhDTam"
-            VALUE "FileDescription", "SongSpread - Low-Latency Windows Soundpad"
+            VALUE "FileDescription", "SongSpread"
             VALUE "FileVersion", "{maj}.{min}.{pat}.0"
             VALUE "InternalName", "songspread.exe"
             VALUE "LegalCopyright", "Copyright (c) 2026 MhDTam"
