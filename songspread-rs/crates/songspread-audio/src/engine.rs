@@ -437,8 +437,8 @@ impl AudioEngine {
         let channels = supported.channels() as usize;
         let sample_format = supported.sample_format();
         let mut config: StreamConfig = supported.into();
-        // Use a balanced 20ms WASAPI buffer (instant feel + 2x immunity to OS scheduling jitter)
-        config.buffer_size = BufferSize::Fixed((sample_rate / 50).max(512));
+        // Use OS default WASAPI shared buffer (eliminates 20ms starvation/crackling under Discord/Game load)
+        config.buffer_size = BufferSize::Default;
 
         let shared = Arc::clone(&self.shared);
         let shared_err = Arc::clone(&self.shared);
@@ -456,7 +456,13 @@ impl AudioEngine {
         let mut was_injecting = false;
         let mut apo_frame_accum: f64 = 0.0;
         let mut prefill_zeros: Vec<f32> = Vec::new();
+        // Work around cpal 0.15.3's Windows bug (`SetThreadPriority(HANDLE(GetCurrentThreadId()))` fails!)
+        // by elevating this WASAPI audio thread to true MMCSS "Pro Audio" + TIME_CRITICAL on first tick.
+        let mut rt_guard: Option<MmcssProAudioGuard> = None;
         let mut render_block = move |frame_count: usize, out_stereo: &mut Vec<f32>| -> bool {
+            if rt_guard.is_none() {
+                rt_guard = Some(MmcssProAudioGuard::elevate_current_thread());
+            }
             shared.monitor_cb_ticks.fetch_add(1, Ordering::Relaxed);
 
             let paused = shared.paused.load(Ordering::Relaxed);
@@ -684,12 +690,12 @@ impl AudioEngine {
                     ipc_buf.set_mic_gain(mic_gain);
 
                     if inj_enabled && any_active {
-                        // On a brand-new playback burst, pre-fill 35ms of clean silence cushion BEFORE
-                        // writing Block 0 and bumping `session_id`! That guarantees `apo.rs` immediately
-                        // wakes up with a full 35ms cushion (zero stale samples, zero initial underrun!).
+                        // On a brand-new playback burst, pre-fill 18ms of clean silence cushion BEFORE
+                        // writing Block 0 and bumping `session_id`! Tight 18ms stays well below the
+                        // 30ms human echo threshold (Haas effect) while keeping zero initial underrun.
                         let starting_burst = !was_injecting;
                         if starting_burst {
-                            let lead_frames = ((apo_target_sr as usize) * 35 / 1000).max(960);
+                            let lead_frames = ((apo_target_sr as usize) * 18 / 1000).max(512);
                             prefill_zeros.clear();
                             prefill_zeros.resize(lead_frames * 2, 0.0);
                             ipc_buf.write_stereo_frames(&prefill_zeros);
@@ -1732,6 +1738,46 @@ fn write_f64_channels(stereo: &[f32], out: &mut [f64], ch: usize) {
             for c in 2..ch {
                 out[f * ch + c] = 0.0;
             }
+        }
+    }
+}
+
+/// Elevates the current WASAPI audio thread to true Windows MMCSS `"Pro Audio"` + `TIME_CRITICAL`
+/// priority (work around `cpal 0.15.3` passing `GetCurrentThreadId()` instead of `GetCurrentThread()`
+/// to `SetThreadPriority`, which silently failed and left the audio thread at Normal priority 8!).
+struct MmcssProAudioGuard {
+    avrt_handle: windows::Win32::Foundation::HANDLE,
+}
+
+unsafe impl Send for MmcssProAudioGuard {}
+
+impl MmcssProAudioGuard {
+    fn elevate_current_thread() -> Self {
+        use windows::core::w;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::{
+            AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority,
+            THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            let mut task_index: u32 = 0;
+            let avrt_handle = AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index)
+                .unwrap_or(HANDLE(std::ptr::null_mut()));
+            Self { avrt_handle }
+        }
+    }
+}
+
+impl Drop for MmcssProAudioGuard {
+    fn drop(&mut self) {
+        if !self.avrt_handle.0.is_null() {
+            unsafe {
+                let _ = windows::Win32::System::Threading::AvRevertMmThreadCharacteristics(
+                    self.avrt_handle,
+                );
+            }
+            self.avrt_handle = windows::Win32::Foundation::HANDLE(std::ptr::null_mut());
         }
     }
 }

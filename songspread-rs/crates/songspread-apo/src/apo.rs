@@ -65,8 +65,10 @@ impl Default for NegotiatedFormat {
 struct RtState {
     fmt: NegotiatedFormat,
     read_pos: u64,
-    /// Fractional sub-sample offset (`0.0..1.0`) for inaudible ±0.15% ASRC clock-drift locking!
+    /// Fractional sub-sample offset (`0.0..1.0`) for ultra-gentle ±0.05% Hermite ASRC clock-drift locking.
     read_frac: f64,
+    /// Exponentially smoothed ring-buffer fill level (frames) to filter out normal 10-20ms WASAPI ping-pong.
+    avg_avail: f64,
     last_session_id: u64,
     ipc: Option<IpcRingBuffer>,
     /// Smooth 5ms click-free fade-in / fade-out envelope (0.0..=1.0).
@@ -101,6 +103,7 @@ impl SongSpreadApo {
                 fmt: NegotiatedFormat::default(),
                 read_pos: 0,
                 read_frac: 0.0,
+                avg_avail: 0.0,
                 last_session_id: 0,
                 ipc,
                 inj_env: 0.0,
@@ -172,6 +175,7 @@ impl SongSpreadApo {
         rt.last_inj_l = 0.0;
         rt.last_inj_r = 0.0;
         rt.read_frac = 0.0;
+        rt.avg_avail = 0.0;
         rt.rebuffering = false;
         if let Some(ipc) = &rt.ipc {
             rt.read_pos = ipc.block().header.write_pos.load(Ordering::Acquire);
@@ -561,12 +565,15 @@ impl SongSpreadApo {
         let session_id = header.session_id.load(Ordering::Acquire);
         let write_pos = header.write_pos.load(Ordering::Acquire);
 
-        // Target 35ms cushion + proportional ±0.15% ASRC clock-drift locking:
-        // Completely absorbs dual-crystal clock drift (Realtek vs Sonar/USB) AND Windows 10-20ms
-        // WASAPI jitter so `rpos` NEVER hits `write_pos` -> ZERO 100Hz buzz ("وزة") forever!
-        let target_cushion = ((fmt.sample_rate as u64) * 35 / 1000).max(960);
-        let refill_thresh = ((fmt.sample_rate as u64) * 28 / 1000).max(768);
-        let max_lag = ((fmt.sample_rate as u64) * 110 / 1000)
+        // Tight 18ms target cushion (well below the 30ms human Haas echo threshold!) +
+        // EWMA-filtered deadband so matched clocks run 100% BIT-EXACT integer passthrough
+        // (ZERO pitch wobble, ZERO linear-interpolation treble blur!). Only when genuine crystal
+        // clock drift pushes the smoothed buffer fill outside ±7ms does an ultra-gentle ±0.05%
+        // (±500 ppm, 10x below pitch JND) 4-point Cubic Hermite ASRC engage smoothly.
+        let target_cushion = ((fmt.sample_rate as u64) * 18 / 1000).max(512);
+        let refill_thresh = ((fmt.sample_rate as u64) * 16 / 1000).max(480);
+        let deadband = ((fmt.sample_rate as f64) * 7.0 / 1000.0).max(192.0);
+        let max_lag = ((fmt.sample_rate as u64) * 95 / 1000)
             .max(target_cushion + 2048)
             .min(RING_CAPACITY_FRAMES as u64 - 512);
 
@@ -574,37 +581,53 @@ impl SongSpreadApo {
             if session_id != rt.last_session_id {
                 rt.last_session_id = session_id;
                 rt.read_frac = 0.0;
+                rt.avg_avail = target_cushion as f64;
                 rt.rebuffering = false;
                 rt.read_pos = write_pos.saturating_sub(target_cushion.min(write_pos));
             } else if write_pos.saturating_sub(rt.read_pos) >= max_lag {
                 rt.read_frac = 0.0;
+                rt.avg_avail = target_cushion as f64;
                 rt.read_pos = write_pos.saturating_sub(target_cushion);
+                // Smooth 5ms fade-in prevents any hard discontinuity pop after an OS sleep/freeze!
+                rt.inj_env = 0.0;
             } else if rt.read_pos > write_pos {
                 rt.read_frac = 0.0;
+                rt.avg_avail = 0.0;
                 rt.read_pos = write_pos;
                 rt.rebuffering = true;
             }
         }
 
-        // If we hit an underrun during an OS freeze, wait cleanly until 28ms cushion refills
+        // If we hit an underrun during an OS freeze, wait cleanly until 16ms cushion refills
         // instead of playing dry 100Hz buzzing fragments!
         if rt.rebuffering && is_injecting {
             if write_pos.saturating_sub(rt.read_pos) >= refill_thresh {
                 rt.rebuffering = false;
                 rt.read_frac = 0.0;
+                rt.avg_avail = write_pos.saturating_sub(rt.read_pos) as f64;
             }
         }
 
         let stream_gain = f32::from_bits(header.stream_gain_bits.load(Ordering::Relaxed));
         let mic_gain = f32::from_bits(header.mic_gain_bits.load(Ordering::Relaxed));
 
-        // Compute inaudible ±0.15% proportional ASRC step to keep buffer fill centered at 35ms!
-        // Human pitch JND is 0.5% (5000 ppm); ±0.15% (1500 ppm) is 100% imperceptible yet locks
-        // any two PC crystal clocks (typically 10-100 ppm apart) with zero underruns or drops.
-        let avail_now = write_pos.saturating_sub(rt.read_pos);
-        let err_frames = (avail_now as f64) - (target_cushion as f64);
-        let rate_trim = (err_frames / (target_cushion as f64 * 25.0)).clamp(-0.0015, 0.0015);
+        // Low-pass filter buffer fill level (~1.25s time constant at 100 Hz callback rate) so normal
+        // 10-20ms WASAPI callback ping-pong NEVER causes pitch modulation or unnecessary resampling!
+        let avail_now = write_pos.saturating_sub(rt.read_pos) as f64;
+        if rt.avg_avail <= 0.0 {
+            rt.avg_avail = avail_now;
+        } else {
+            rt.avg_avail += (avail_now - rt.avg_avail) * 0.008;
+        }
+        let err_frames = rt.avg_avail - (target_cushion as f64);
+        let rate_trim = if err_frames.abs() <= deadband {
+            0.0
+        } else {
+            let excess = err_frames - err_frames.signum() * deadband;
+            (excess / ((fmt.sample_rate as f64) * 3.0)).clamp(-0.0005, 0.0005)
+        };
         let asrc_step = 1.0 + rate_trim;
+        let bit_exact_mode = rate_trim == 0.0 && rt.read_frac.abs() < 1e-6;
 
         // 5ms click-free fade ramp step per sample
         let ramp_step = 1.0 / ((fmt.sample_rate as f32) * 0.005).max(64.0);
@@ -612,27 +635,45 @@ impl SongSpreadApo {
         let mut last_l = rt.last_inj_l;
         let mut last_r = rt.last_inj_r;
         let mut rpos = rt.read_pos;
-        let mut rfrac = rt.read_frac;
+        let mut rfrac = if bit_exact_mode { 0.0 } else { rt.read_frac };
         let mut rebuf = rt.rebuffering;
         let mut injected_any = false;
 
         for f in 0..valid_frames {
             let can_read = is_injecting && !rebuf && rpos < write_pos;
             let (raw_l, raw_r) = if can_read {
-                let (l0, r0) = ipc.read_frame_pair(rpos);
-                let (l1, r1) = if rpos + 1 < write_pos {
-                    ipc.read_frame_pair(rpos + 1)
+                let (l, r) = if bit_exact_mode {
+                    let pair = ipc.read_frame_pair(rpos);
+                    rpos = rpos.wrapping_add(1);
+                    pair
                 } else {
-                    (l0, r0)
-                };
-                let tf = rfrac as f32;
-                let l = l0 + (l1 - l0) * tf;
-                let r = r0 + (r1 - r0) * tf;
+                    // 4-point Catmull-Rom / Cubic Hermite interpolation preserves crisp studio treble
+                    let (l1, r1) = ipc.read_frame_pair(rpos);
+                    let (l0, r0) = if rpos > 0 {
+                        ipc.read_frame_pair(rpos - 1)
+                    } else {
+                        (l1, r1)
+                    };
+                    let (l2, r2) = if rpos + 1 < write_pos {
+                        ipc.read_frame_pair(rpos + 1)
+                    } else {
+                        (l1, r1)
+                    };
+                    let (l3, r3) = if rpos + 2 < write_pos {
+                        ipc.read_frame_pair(rpos + 2)
+                    } else {
+                        (l2, r2)
+                    };
+                    let t = rfrac as f32;
+                    let l = hermite4(l0, l1, l2, l3, t);
+                    let r = hermite4(r0, r1, r2, r3, t);
 
-                rfrac += asrc_step;
-                let adv = rfrac.floor() as u64;
-                rpos = rpos.wrapping_add(adv);
-                rfrac -= adv as f64;
+                    rfrac += asrc_step;
+                    let adv = rfrac.floor() as u64;
+                    rpos = rpos.wrapping_add(adv);
+                    rfrac -= adv as f64;
+                    (l, r)
+                };
 
                 last_l = l;
                 last_r = r;
@@ -1098,4 +1139,14 @@ fn write_wide_str(dst: &mut [u16], s: &str) {
     if i < dst.len() {
         dst[i] = 0;
     }
+}
+
+/// 4-point Catmull-Rom / Cubic Hermite interpolation between `y1` (t=0) and `y2` (t=1).
+#[inline(always)]
+fn hermite4(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
+    let c0 = y1;
+    let c1 = 0.5 * (y2 - y0);
+    let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    let c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+    ((c3 * t + c2) * t + c1) * t + c0
 }

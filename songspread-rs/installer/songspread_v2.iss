@@ -6,7 +6,7 @@
 ; ============================================
 
 #define MyAppName "SongSpread"
-#define MyAppVersion "2.0.7"
+#define MyAppVersion "2.0.8"
 #define MyAppPublisher "MhDTam"
 #define MyAppURL "https://github.com/MhDTam/SongSpread"
 #define MyAppExeName "songspread.exe"
