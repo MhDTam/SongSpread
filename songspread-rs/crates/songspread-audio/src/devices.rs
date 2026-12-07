@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use songspread_ipc::APO_CLSID_STR;
+use songspread_ipc::{is_any_songspread_clsid, APO_CLSID_STR};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -170,11 +170,13 @@ pub fn query_registry_apo_status(device_guid: Option<&str>) -> ApoSystemStatus {
     )
     .unwrap_or(0)
         != 0;
-    let attached_stage = device_guid.and_then(|g| detect_attached_stage(&extract_guid(g)));
+    let (attached_stage, outdated_clsid) = device_guid
+        .map(|g| detect_attached_stage_info(&extract_guid(g)))
+        .unwrap_or((None, false));
     let target_guid = device_guid.map(extract_guid);
     let extra_attached_mics = count_other_attached_capture_devices(target_guid.as_deref());
-    let dll_update_available = if dll_exists && attached_stage.is_some() {
-        check_sibling_apo_dll_differs(dll_path.as_deref())
+    let dll_update_available = if attached_stage.is_some() {
+        outdated_clsid || !dll_exists || check_sibling_apo_dll_differs(dll_path.as_deref())
     } else {
         false
     };
@@ -233,12 +235,16 @@ fn check_sibling_apo_dll_differs(installed_path: Option<&str>) -> bool {
 }
 
 pub fn detect_attached_stage(guid: &str) -> Option<String> {
+    detect_attached_stage_info(guid).0
+}
+
+fn detect_attached_stage_info(guid: &str) -> (Option<String>, bool) {
     let fx_path = format!(
         "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture\\{guid}\\FxProperties"
     );
     if let Some(s) = query_sz(&fx_path, PKEY_FX_LFX) {
-        if s.eq_ignore_ascii_case(APO_CLSID_STR) {
-            return Some("lfx".to_string());
+        if is_any_songspread_clsid(&s) {
+            return (Some("lfx".to_string()), !s.eq_ignore_ascii_case(APO_CLSID_STR));
         }
     }
     for (stage_name, single, comp) in [
@@ -247,17 +253,23 @@ pub fn detect_attached_stage(guid: &str) -> Option<String> {
         ("efx", PKEY_FX_EFX, PKEY_COMP_EFX),
     ] {
         if let Some(s) = query_sz(&fx_path, single) {
-            if s.eq_ignore_ascii_case(APO_CLSID_STR) {
-                return Some(stage_name.to_string());
+            if is_any_songspread_clsid(&s) {
+                return (
+                    Some(stage_name.to_string()),
+                    !s.eq_ignore_ascii_case(APO_CLSID_STR),
+                );
             }
         }
         if let Some(list) = query_multi_sz(&fx_path, comp) {
-            if list.iter().any(|s| s.eq_ignore_ascii_case(APO_CLSID_STR)) {
-                return Some(stage_name.to_string());
+            if let Some(found) = list.iter().find(|s| is_any_songspread_clsid(s)) {
+                return (
+                    Some(stage_name.to_string()),
+                    !found.eq_ignore_ascii_case(APO_CLSID_STR),
+                );
             }
         }
     }
-    None
+    (None, false)
 }
 
 /// Launch `songspread-apo-installer.exe` with UAC elevation (`runas`).

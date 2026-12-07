@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use songspread_ipc::APO_CLSID_STR;
+use songspread_ipc::{is_any_songspread_clsid, APO_CLSID_STR, LEGACY_V1_APO_CLSID_STR};
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Media::Audio::Apo::IAudioProcessingObject;
@@ -118,6 +118,44 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{h:08x}")
 }
 
+/// Remove any stale SongSpread v1/v2 COM & AudioEngine registrations (except `keep_clsid`)
+/// so `audiodg.exe` and Windows Audio Endpoint Builder never see overlapping/legacy entries.
+fn cleanup_legacy_clsid_registrations(keep_clsid: Option<&str>) {
+    let should_remove = |clsid: &str| -> bool {
+        if !is_any_songspread_clsid(clsid) {
+            return false;
+        }
+        if let Some(keep) = keep_clsid {
+            if clsid.eq_ignore_ascii_case(keep) {
+                return false;
+            }
+        }
+        true
+    };
+
+    // Scan AudioEngine\AudioProcessingObjects (small key, <50 subkeys) for any old SongSpread CLSIDs
+    for sub in list_subkeys("SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects") {
+        if should_remove(&sub) {
+            let _ = delete_tree(&format!(
+                "SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{sub}"
+            ));
+            let _ = delete_tree(&format!("SOFTWARE\\Classes\\CLSID\\{sub}"));
+        }
+    }
+    // Always ensure known legacy v1 & original v2.0.0-v2.0.8 CLSIDs are cleaned from CLSID too
+    for legacy in [
+        LEGACY_V1_APO_CLSID_STR,
+        "{7C4E91B2-5D3A-4E8F-9A1C-3F8B6D2E4A91}",
+    ] {
+        if should_remove(legacy) {
+            let _ = delete_tree(&format!("SOFTWARE\\Classes\\CLSID\\{legacy}"));
+            let _ = delete_tree(&format!(
+                "SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{legacy}"
+            ));
+        }
+    }
+}
+
 /// Best-effort cleanup of old unlocked `songspread_apo*.dll` files in System32.
 fn cleanup_old_apo_dlls(keep_path: &Path) {
     let sys32 = system32_dir();
@@ -210,7 +248,8 @@ pub fn install_and_register_com(source_dll: &Path) -> Result<InstallOutcome, Str
     set_sz(&inproc_key, "", &dest_str)?;
     set_sz(&inproc_key, "ThreadingModel", "Both")?;
 
-    // Clean up any old unlocked songspread_apo*.dll versions in System32
+    // Clean up any legacy v1/v2 COM CLSID registrations & old unlocked songspread_apo*.dll files
+    cleanup_legacy_clsid_registrations(Some(APO_CLSID_STR));
     cleanup_old_apo_dlls(&dest);
 
     // 3. Register under AudioEngine\AudioProcessingObjects matching Soundpad (UniteFx) bit-for-bit
@@ -266,12 +305,11 @@ pub fn attach_to_capture_device(
     // ~25ms delay + voice-AI filtering -> severe comb-filtering ("muffled / choked" sound!).
     detach_other_capture_devices(&guid);
 
-    // Fast no-op check: if this exact stage is already attached and DisableProtectedAudioDG is already 1,
-    // skip restarting Audiosrv altogether so virtual audio routers (SteelSeries GG Sonar, etc.) aren't touched!
+    // Fast no-op check: ONLY skip reload if the EXACT CURRENT CLSID is already attached at this stage
+    let prev_exact_stage = detect_exact_current_stage(&fx_path);
     let prev_status = query_device_status(device_guid);
     let already_attached_same_stage = prev_status.disable_protected_audiodg
-        && prev_status
-            .attached_stage
+        && prev_exact_stage
             .as_deref()
             .map(|s| s.eq_ignore_ascii_case(stage.name()))
             .unwrap_or(false);
@@ -419,6 +457,7 @@ pub fn uninstall_all() -> Result<(), String> {
     let ae_key = format!("SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{APO_CLSID_STR}");
     let _ = delete_tree(&clsid_key);
     let _ = delete_tree(&ae_key);
+    cleanup_legacy_clsid_registrations(None);
     let _ = delete_tree(BACKUP_ROOT);
 
     Ok(())
@@ -463,7 +502,7 @@ pub fn query_device_status(device_guid: &str) -> ApoDeviceStatus {
     }
 }
 
-fn detect_attached_stage(fx_path: &str) -> Option<String> {
+fn detect_exact_current_stage(fx_path: &str) -> Option<String> {
     if let Some(s) = query_sz(fx_path, PKEY_FX_LFX) {
         if s.eq_ignore_ascii_case(APO_CLSID_STR) {
             return Some("lfx".to_string());
@@ -489,10 +528,36 @@ fn detect_attached_stage(fx_path: &str) -> Option<String> {
     None
 }
 
+fn detect_attached_stage(fx_path: &str) -> Option<String> {
+    if let Some(s) = query_sz(fx_path, PKEY_FX_LFX) {
+        if is_any_songspread_clsid(&s) {
+            return Some("lfx".to_string());
+        }
+    }
+    for (name, stage) in [
+        ("mfx", ApoStage::Mfx),
+        ("sfx", ApoStage::Sfx),
+        ("efx", ApoStage::Efx),
+    ] {
+        let (single, comp, _) = stage.keys();
+        if let Some(s) = query_sz(fx_path, single) {
+            if is_any_songspread_clsid(&s) {
+                return Some(name.to_string());
+            }
+        }
+        if let Some(list) = query_multi_sz(fx_path, comp) {
+            if list.iter().any(|s| is_any_songspread_clsid(s)) {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn remove_our_clsid_from_fx(fx_path: &str) -> Result<(), String> {
     for legacy in [PKEY_FX_LFX, PKEY_FX_GFX] {
         if let Some(s) = query_sz(fx_path, legacy) {
-            if s.eq_ignore_ascii_case(APO_CLSID_STR) {
+            if is_any_songspread_clsid(&s) {
                 let _ = delete_value(fx_path, legacy);
             }
         }
@@ -500,14 +565,14 @@ fn remove_our_clsid_from_fx(fx_path: &str) -> Result<(), String> {
     for stage in [ApoStage::Efx, ApoStage::Mfx, ApoStage::Sfx] {
         let (single, comp, _) = stage.keys();
         if let Some(s) = query_sz(fx_path, single) {
-            if s.eq_ignore_ascii_case(APO_CLSID_STR) {
+            if is_any_songspread_clsid(&s) {
                 let _ = delete_value(fx_path, single);
             }
         }
         if let Some(list) = query_multi_sz(fx_path, comp) {
             let filtered: Vec<String> = list
                 .into_iter()
-                .filter(|s| !s.eq_ignore_ascii_case(APO_CLSID_STR))
+                .filter(|s| !is_any_songspread_clsid(s))
                 .collect();
             if filtered.is_empty() {
                 let _ = delete_value(fx_path, comp);

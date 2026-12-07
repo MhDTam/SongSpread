@@ -15,12 +15,33 @@ use windows::Win32::System::Memory::{
     FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
 };
 
-/// Unique COM CLSID for SongSpread Rust APO v2
-/// `{7C4E91B2-5D3A-4E8F-9A1C-3F8B6D2E4A91}`
-pub const APO_CLSID_STR: &str = "{7C4E91B2-5D3A-4E8F-9A1C-3F8B6D2E4A91}";
+/// Unique versioned COM CLSID for SongSpread Rust APO (`v2.0.9` -> suffix `020009`).
+/// Changing the CLSID on APO DSP upgrades bypasses Windows `combase.dll`'s in-process
+/// `CClassCache` inside `audiodg.exe`, guaranteeing `audiodg.exe` immediately loads the
+/// brand-new `songspread_apo_<hash>.dll` via single-endpoint `IPolicyConfig` reload
+/// WITHOUT EVER restarting `Audiosrv` or resetting virtual mixers (e.g. SteelSeries GG)!
+pub const APO_CLSID_STR: &str = "{7C4E91B2-5D3A-4E8F-9A1C-3F8B6D020009}";
 pub const APO_CLSID_GUID: windows::core::GUID = windows::core::GUID::from_u128(
-    0x7C4E91B2_5D3A_4E8F_9A1C_3F8B6D2E4A91,
+    0x7C4E91B2_5D3A_4E8F_9A1C_3F8B6D020009,
 );
+
+/// Legacy v1.0.0 C++ APO CLSID (cleaned up automatically during install/upgrade).
+pub const LEGACY_V1_APO_CLSID_STR: &str = "{E4A35ED8-A8A2-4A73-BAC4-B7C95B5B5EE2}";
+/// Shared prefix of all SongSpread v2.x COM CLSIDs (including legacy `{...3F8B6D2E4A91}`).
+pub const SONGSPREAD_V2_CLSID_PREFIX: &str = "{7C4E91B2-5D3A-4E8F-9A1C-3F8B";
+
+/// Returns `true` if `clsid` belongs to ANY SongSpread APO version (v1.0.0 or v2.x).
+#[inline]
+pub fn is_any_songspread_clsid(clsid: &str) -> bool {
+    let t = clsid.trim();
+    t.eq_ignore_ascii_case(APO_CLSID_STR)
+        || t.eq_ignore_ascii_case(LEGACY_V1_APO_CLSID_STR)
+        || (t.len() == 38
+            && t.ends_with('}')
+            && t.get(..SONGSPREAD_V2_CLSID_PREFIX.len())
+                .map(|p| p.eq_ignore_ascii_case(SONGSPREAD_V2_CLSID_PREFIX))
+                .unwrap_or(false))
+}
 
 /// Global shared memory name (accessible across Session 0 `audiodg.exe` and interactive User Session).
 pub const SHARED_MEM_NAME: PCWSTR = w!("Global\\SongSpreadAudioIPC_v2");
