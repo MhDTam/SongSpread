@@ -201,27 +201,26 @@ pub fn full_capture_endpoint_id(device_id_or_guid: &str) -> String {
 }
 
 /// Reload the APO graph for a single capture endpoint WITHOUT restarting `Audiosrv` or
-/// `AudioEndpointBuilder`, keeping every headset & virtual audio mixer (e.g. SteelSeries GG)
-/// 100% untouched!
+/// `AudioEndpointBuilder`, keeping every headset & virtual audio mixer 100% untouched!
 ///
-/// Level 1: Toggle `PKEY_AudioEndpoint_Disable_SysFx` (1 -> 0) — mic never even disconnects!
-/// Level 2: Fallback to `SetEndpointVisibility` (0 -> 1) on ONLY this single mic.
+/// Cycles `SetEndpointVisibility` (0 -> 1) on ONLY this single capture endpoint so Windows
+/// Audio Engine actually tears down and re-reads newly added/changed `FxProperties` APO CLSIDs
+/// (e.g. first-time USB mic attach or stage switch `MFX` -> `LFX`), then ensures `Disable_SysFx = 0`.
 pub fn reload_single_capture_endpoint(device_id_or_guid: &str) -> Result<(), String> {
     let full_id = full_capture_endpoint_id(device_id_or_guid);
     let pc = PolicyConfigHandle::open()?;
 
-    // Level 1: Toggle Disable_SysFx: 1 (disable effects) -> pause -> 0 (re-enable effects)
-    if pc.set_disable_sysfx(&full_id, true).is_ok() {
-        thread::sleep(Duration::from_millis(160));
-        if pc.set_disable_sysfx(&full_id, false).is_ok() {
-            return Ok(());
-        }
-    }
+    // Ensure Audio Enhancements are toggled cleanly first
+    let _ = pc.set_disable_sysfx(&full_id, true);
+    thread::sleep(Duration::from_millis(80));
+    let _ = pc.set_disable_sysfx(&full_id, false);
 
-    // Level 2: Fallback — cycle visibility of ONLY this single capture endpoint (zero headset impact!)
+    // Cycle visibility of ONLY this single capture endpoint so Audiosrv re-scans FxProperties
+    // from the registry immediately (zero impact on speakers, headsets, or virtual mixers!).
     pc.set_endpoint_visibility(&full_id, false)?;
-    thread::sleep(Duration::from_millis(200));
+    thread::sleep(Duration::from_millis(240));
     pc.set_endpoint_visibility(&full_id, true)?;
+    let _ = pc.set_disable_sysfx(&full_id, false);
     Ok(())
 }
 

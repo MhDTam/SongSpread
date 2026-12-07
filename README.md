@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/MhDTam/SongSpread/releases/latest"><strong>⬇ Download SongSpread_Setup.exe (v2.0.10 · ~4.7 MB)</strong></a>
+  <a href="https://github.com/MhDTam/SongSpread/releases/latest"><strong>⬇ Download SongSpread_Setup.exe (v2.0.11 · ~4.7 MB)</strong></a>
 </p>
 
 <p align="center">

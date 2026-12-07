@@ -113,18 +113,19 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 };
                 let (r, _) = left_ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
                 left_ui.painter().rect_filled(r, Rounding::same(6.0), badge_col);
-                let glyph = if clip.emoji.is_empty() {
-                    "♪"
+                if !clip.emoji.is_empty()
+                    && clip.emoji.chars().all(|c| (c as u32) < 0x2000 && !c.is_control())
+                {
+                    left_ui.painter().text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &clip.emoji,
+                        egui::FontId::proportional(15.0),
+                        badge_fg,
+                    );
                 } else {
-                    &clip.emoji
-                };
-                left_ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    glyph,
-                    egui::FontId::proportional(15.0),
-                    badge_fg,
-                );
+                    paint_icon(left_ui.painter(), r.center(), 16.0, Icon::Sounds, badge_fg);
+                }
 
                 let text_x = r.right() + 10.0;
                 let text_clip = Rect::from_min_max(
@@ -724,7 +725,9 @@ pub fn show_floating_mini_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     if is_playing {
                         paint_icon(p, icon_r.center(), 13.0, Icon::Sounds, badge_fg);
                     } else if let Some(c) = &current_clip {
-                        if !c.emoji.is_empty() {
+                        if !c.emoji.is_empty()
+                            && c.emoji.chars().all(|ch| (ch as u32) < 0x2000 && !ch.is_control())
+                        {
                             p.text(
                                 icon_r.center(),
                                 egui::Align2::CENTER_CENTER,
@@ -1201,7 +1204,9 @@ fn draw_mini_sound_pad(
         paint_icon(p, icon_pos, 11.5, Icon::Sounds, icon_col);
     } else if hovered {
         paint_icon(p, icon_pos, 10.5, Icon::Play, icon_col);
-    } else if !clip.emoji.is_empty() {
+    } else if !clip.emoji.is_empty()
+        && clip.emoji.chars().all(|ch| (ch as u32) < 0x2000 && !ch.is_control())
+    {
         p.text(
             icon_pos,
             egui::Align2::CENTER_CENTER,
