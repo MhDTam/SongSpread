@@ -67,15 +67,17 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 }
             }
 
-            // 2. Exact 3-column geometry: left_w + center_w + right_w == full_w
+            // 2. Exact 3-column geometry, gracefully centered on ultrawide monitors (>1600px)
+            let inner_bar_w = full_w.min(1600.0);
+            let bar_x0 = full.left() + ((full_w - inner_bar_w) * 0.5).max(0.0);
             let row_rect = Rect::from_min_size(
-                Pos2::new(full.left(), bar_rect.bottom()),
-                Vec2::new(full_w, full.bottom() - bar_rect.bottom()),
+                Pos2::new(bar_x0, bar_rect.bottom()),
+                Vec2::new(inner_bar_w, full.bottom() - bar_rect.bottom()),
             );
 
-            let right_w = 326.0_f32.min((full_w * 0.42).max(260.0));
+            let right_w = 326.0_f32.min((inner_bar_w * 0.42).max(260.0));
             let center_w = 196.0_f32;
-            let left_w = (full_w - right_w - center_w).max(150.0);
+            let left_w = (inner_bar_w - right_w - center_w).max(150.0);
 
             let left_rect = Rect::from_min_size(
                 Pos2::new(row_rect.left() + 14.0, row_rect.top()),

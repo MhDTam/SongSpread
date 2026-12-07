@@ -868,6 +868,19 @@ impl eframe::App for SongSpreadApp {
                     }
                 });
 
+            // Global Fullscreen toggle (F11) & Esc to exit fullscreen when no modal is open
+            if !ctx.wants_keyboard_input() && self.hotkey_capture.is_none() {
+                let is_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_fs));
+                } else if is_fs
+                    && !any_modal_now
+                    && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                {
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+                }
+            }
+
             // Keyboard shortcuts (Delete selected clips, F2 to rename selected clip)
             if !ctx.wants_keyboard_input()
                 && self.edit_clip.is_none()

@@ -20,11 +20,15 @@ pub fn show_settings(app: &mut SongSpreadApp, ui: &mut Ui) {
     let theme = app.theme();
     let lang = app.lang();
 
+    let raw_w = ui.available_width().max(380.0);
+    let max_content_w = 860.0_f32;
+    let h_pad = (((raw_w - max_content_w) * 0.5).max(24.0)).floor();
+
     egui::Frame::none()
-        .inner_margin(egui::Margin::symmetric(24.0, 16.0))
+        .inner_margin(egui::Margin::symmetric(h_pad, 16.0))
         .show(ui, |ui| {
             let avail_w = ui.available_width().max(360.0);
-            let content_w = (avail_w - 8.0).clamp(360.0, 820.0);
+            let content_w = (avail_w - 8.0).clamp(360.0, max_content_w);
             let inner_w = (content_w - 32.0).max(320.0);
 
             ui.set_max_width(content_w);
@@ -241,92 +245,95 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             .map(shape_for_egui)
             .unwrap_or_else(|| tr(lang, "Select Microphone", "اختر المايكروفون"));
 
-        ui.label(
-            RichText::new(tr(lang, "Input Microphone", "مايكروفون الإدخال"))
-                .size(11.5)
-                .strong()
-                .color(theme.text_secondary),
-        );
-        ui.add_space(4.0);
-
-        let action_btn_w = if is_apo { 148.0 } else { 0.0 };
-        let combo_w = (inner_w - action_btn_w - if is_apo { 10.0 } else { 0.0 }).max(180.0);
+        // Unified right-column control width so ALL dropdowns, sliders, and buttons
+        // share identical harmonious proportions & uniform 30px height (no stretched 800px bars!)
+        let ctrl_col_w = (inner_w * 0.56).clamp(280.0, 420.0);
+        let action_btn_w = if is_apo { 126.0_f32 } else { 0.0 };
+        let mic_combo_w = (ctrl_col_w - action_btn_w - if is_apo { 8.0 } else { 0.0 }).max(160.0);
 
         let mut mic_changed = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            egui::ComboBox::from_id_salt("mic_selector")
-                .selected_text(&selected_mic_label)
-                .width(combo_w - 8.0)
-                .show_ui(ui, |ui| {
-                    let show_vc = app.state.settings.vb_cable_enabled;
-                    for dev in &app.capture_devices {
-                        let active = selected_id.as_deref() == Some(dev.id.as_str());
-                        if !show_vc && dev.is_virtual_cable && !active {
-                            continue;
-                        }
-                        let clean_name = shape_for_egui(&dev.name);
-                        let tag = if let Some(st) = &dev.apo_attached_stage {
-                            format!("{}  [APO: {}]", clean_name, st.to_uppercase())
-                        } else if dev.is_default {
-                            format!("{}  (Default)", clean_name)
-                        } else {
-                            clean_name
-                        };
-                        if ui.selectable_label(active, tag).clicked() {
-                            app.state.settings.selected_mic_id = Some(dev.id.clone());
-                            app.state.settings.selected_mic_name = Some(dev.name.clone());
-                            mic_changed = true;
-                        }
-                    }
-                });
-
-            if is_apo {
-                let is_attached = app.apo_status.attached_stage.is_some();
-                if !is_attached {
-                    let lbl = tr(lang, "Install APO", "تثبيت APO");
-                    if ui
-                        .add_enabled(
-                            selected_id.is_some(),
-                            egui::Button::new(
-                                RichText::new(lbl)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(theme.on_primary),
-                            )
-                            .fill(theme.primary)
-                            .rounding(Rounding::same(DESKTOP_RADIUS))
-                            .min_size(Vec2::new(action_btn_w, DESKTOP_BTN_H)),
-                        )
-                        .clicked()
-                    {
-                        if let Some(id) = &selected_id {
-                            let stage = &app.state.settings.apo_stage;
-                            let args = format!(
-                                "install-and-attach --device-id \"{}\" --stage {}",
-                                id, stage
-                            );
-                            match launch_installer_elevated(&args) {
-                                Ok(()) => {
-                                    let m = app.t(
-                                        "Installing APO — accept UAC prompt...",
-                                        "جارٍ التثبيت — وافق على نافذة الصلاحيات...",
-                                    );
-                                    app.toast(m);
-                                }
-                                Err(e) => app.toast(format!("APO Install Error: {e}")),
+        let mic_title = tr(lang, "Input Microphone", "مايكروفون الإدخال");
+        let mic_sub = tr(
+            lang,
+            "Target microphone for real-time audio injection.",
+            "المايكروفون المستهدف لحقن الصوت الفوري.",
+        );
+        setting_row(ui, inner_w, ctrl_col_w, &mic_title, &mic_sub, &theme, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                egui::ComboBox::from_id_salt("mic_selector")
+                    .selected_text(&selected_mic_label)
+                    .width(mic_combo_w)
+                    .show_ui(ui, |ui| {
+                        let show_vc = app.state.settings.vb_cable_enabled;
+                        for dev in &app.capture_devices {
+                            let active = selected_id.as_deref() == Some(dev.id.as_str());
+                            if !show_vc && dev.is_virtual_cable && !active {
+                                continue;
+                            }
+                            let clean_name = shape_for_egui(&dev.name);
+                            let tag = if let Some(st) = &dev.apo_attached_stage {
+                                format!("{}  [APO: {}]", clean_name, st.to_uppercase())
+                            } else if dev.is_default {
+                                format!("{}  (Default)", clean_name)
+                            } else {
+                                clean_name
+                            };
+                            if ui.selectable_label(active, tag).clicked() {
+                                app.state.settings.selected_mic_id = Some(dev.id.clone());
+                                app.state.settings.selected_mic_name = Some(dev.name.clone());
+                                mic_changed = true;
                             }
                         }
-                    }
-                } else {
-                    let lbl = tr(lang, "Test APO Mic", "اختبار المايك");
-                    if secondary_btn(ui, &lbl, action_btn_w, &theme).clicked() {
-                        app.engine.wake_apo_probe(selected_name);
-                        let m = app.t("Probing microphone for 2s...", "جارٍ اختبار المايك...");
-                        app.toast(m);
+                    });
+
+                if is_apo {
+                    let is_attached = app.apo_status.attached_stage.is_some();
+                    if !is_attached {
+                        let lbl = tr(lang, "Install APO", "تثبيت APO");
+                        if ui
+                            .add_enabled(
+                                selected_id.is_some(),
+                                egui::Button::new(
+                                    RichText::new(lbl)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(theme.on_primary),
+                                )
+                                .fill(theme.primary)
+                                .rounding(Rounding::same(DESKTOP_RADIUS))
+                                .min_size(Vec2::new(action_btn_w, DESKTOP_BTN_H)),
+                            )
+                            .clicked()
+                        {
+                            if let Some(id) = &selected_id {
+                                let stage = &app.state.settings.apo_stage;
+                                let args = format!(
+                                    "install-and-attach --device-id \"{}\" --stage {}",
+                                    id, stage
+                                );
+                                match launch_installer_elevated(&args) {
+                                    Ok(()) => {
+                                        let m = app.t(
+                                            "Installing APO — accept UAC prompt...",
+                                            "جارٍ التثبيت — وافق على نافذة الصلاحيات...",
+                                        );
+                                        app.toast(m);
+                                    }
+                                    Err(e) => app.toast(format!("APO Install Error: {e}")),
+                                }
+                            }
+                        }
+                    } else {
+                        let lbl = tr(lang, "Test APO Mic", "اختبار المايك");
+                        if secondary_btn(ui, &lbl, action_btn_w, &theme).clicked() {
+                            app.engine.wake_apo_probe(selected_name);
+                            let m = app.t("Probing microphone for 2s...", "جارٍ اختبار المايك...");
+                            app.toast(m);
+                        }
                     }
                 }
-            }
+            });
         });
 
         if mic_changed {
@@ -337,44 +344,38 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             app.state.save();
         }
 
-        ui.add_space(12.0);
+        ui.add_space(6.0);
+        thin_divider(ui, inner_w, &theme);
+        ui.add_space(6.0);
 
-        // Voice Gain row
-        let (gain_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 26.0), Sense::hover());
-        let g_left = Rect::from_min_size(gain_r.min, Vec2::new(155.0, 26.0));
-        let g_right = Rect::from_min_size(
-            Pos2::new(gain_r.left() + 162.0, gain_r.top()),
-            Vec2::new((inner_w - 162.0).max(120.0), 26.0),
+        // Voice Gain row (aligned cleanly with Input Microphone column!)
+        let gain_title = tr(lang, "Mic Voice Gain", "مستوى صوتك في المايك");
+        let gain_sub = tr(
+            lang,
+            "Adjust your live speaking volume mixed with sounds.",
+            "ضبط مستوى صوتك الطبيعي المدمج مع المقاطع.",
         );
-        ui.painter().text(
-            Pos2::new(g_left.left(), g_left.center().y),
-            egui::Align2::LEFT_CENTER,
-            tr(lang, "Mic Voice Gain", "مستوى صوتك في المايك"),
-            egui::FontId::proportional(12.0),
-            theme.text_secondary,
-        );
-
-        let mut g_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(g_right)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        g_ui.spacing_mut().slider_width = (g_right.width() - 52.0).max(80.0);
-        let mut mg = app.state.settings.mic_gain;
-        if g_ui
-            .add(egui::Slider::new(&mut mg, 0.0..=1.5).show_value(false))
-            .changed()
-        {
-            app.state.settings.mic_gain = mg;
-            app.engine.set_mic_gain(mg);
-            app.state.save();
-        }
-        g_ui.label(
-            RichText::new(format!("{}%", (mg * 100.0).round() as i32))
-                .monospace()
-                .size(11.0)
-                .color(theme.text_primary),
-        );
+        setting_row(ui, inner_w, ctrl_col_w, &gain_title, &gain_sub, &theme, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().slider_width = (ctrl_col_w - 48.0).max(120.0);
+                let mut mg = app.state.settings.mic_gain;
+                if ui
+                    .add(egui::Slider::new(&mut mg, 0.0..=1.5).show_value(false))
+                    .changed()
+                {
+                    app.state.settings.mic_gain = mg;
+                    app.engine.set_mic_gain(mg);
+                    app.state.save();
+                }
+                ui.label(
+                    RichText::new(format!("{}%", (mg * 100.0).round() as i32))
+                        .monospace()
+                        .size(11.5)
+                        .color(theme.text_primary),
+                );
+            });
+        });
 
         ui.add_space(6.0);
         draw_volume_meter(ui, app.mic_peak, inner_w, 5.0, &theme, Some(theme.success));
@@ -386,6 +387,8 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
     card_frame(&theme).show(ui, |ui| {
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
+
+        let ctrl_col_w = (inner_w * 0.56).clamp(280.0, 420.0);
 
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -409,18 +412,6 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         });
         ui.add_space(8.0);
 
-        ui.label(
-            RichText::new(tr(
-                lang,
-                "Local Output (Monitor)",
-                "سماعة الاستماع المحلية",
-            ))
-            .size(11.5)
-            .strong()
-            .color(theme.text_secondary),
-        );
-        ui.add_space(4.0);
-
         let sys_def = tr(lang, "System Default Output", "المخرج الافتراضي للنظام");
         let selected_mon_label = app
             .state
@@ -430,35 +421,45 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             .map(shape_for_egui)
             .unwrap_or_else(|| sys_def.clone());
         let mut mon_changed = false;
-        egui::ComboBox::from_id_salt("monitor_selector")
-            .selected_text(&selected_mon_label)
-            .width((inner_w - 8.0).max(180.0))
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(
-                        app.state.settings.selected_monitor_name.is_none(),
-                        &sys_def,
-                    )
-                    .clicked()
-                {
-                    app.state.settings.selected_monitor_name = None;
-                    mon_changed = true;
-                }
-                for dev in &app.render_devices {
-                    let active =
-                        app.state.settings.selected_monitor_name.as_deref() == Some(dev.name.as_str());
-                    let clean_name = shape_for_egui(&dev.name);
-                    let lbl = if dev.is_default {
-                        format!("{}  (Default)", clean_name)
-                    } else {
-                        clean_name
-                    };
-                    if ui.selectable_label(active, lbl).clicked() {
-                        app.state.settings.selected_monitor_name = Some(dev.name.clone());
-                        mon_changed = true;
-                    }
-                }
+        let mon_title = tr(lang, "Local Output (Monitor)", "سماعة الاستماع المحلية");
+        let mon_sub = tr(
+            lang,
+            "Headphones or speakers for local audio preview.",
+            "السماعة أو مكبّر الصوت لسماع المقاطع محلياً.",
+        );
+        setting_row(ui, inner_w, ctrl_col_w, &mon_title, &mon_sub, &theme, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("monitor_selector")
+                    .selected_text(&selected_mon_label)
+                    .width(ctrl_col_w)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                app.state.settings.selected_monitor_name.is_none(),
+                                &sys_def,
+                            )
+                            .clicked()
+                        {
+                            app.state.settings.selected_monitor_name = None;
+                            mon_changed = true;
+                        }
+                        for dev in &app.render_devices {
+                            let active = app.state.settings.selected_monitor_name.as_deref()
+                                == Some(dev.name.as_str());
+                            let clean_name = shape_for_egui(&dev.name);
+                            let lbl = if dev.is_default {
+                                format!("{}  (Default)", clean_name)
+                            } else {
+                                clean_name
+                            };
+                            if ui.selectable_label(active, lbl).clicked() {
+                                app.state.settings.selected_monitor_name = Some(dev.name.clone());
+                                mon_changed = true;
+                            }
+                        }
+                    });
             });
+        });
         if mon_changed {
             let pref = app.state.settings.selected_monitor_name.as_deref();
             if let Err(e) = app.engine.start_monitor_stream(pref) {
@@ -470,7 +471,7 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             app.state.save();
         }
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         draw_volume_meter(
             ui,
             app.monitor_peak.max(app.stream_peak),
@@ -480,9 +481,9 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             None,
         );
 
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         thin_divider(ui, inner_w, &theme);
-        ui.add_space(8.0);
+        ui.add_space(6.0);
 
         let pm_title = tr(lang, "Playback Mode", "وضع التشغيل");
         let pm_sub = tr(
@@ -490,14 +491,14 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             "Stop the current clip when clicking another, or play multiple clips together.",
             "إيقاف المقطع الحالي عند تشغيل جديد أو دمج عدة مقاطع معاً.",
         );
-        setting_row(ui, inner_w, 200.0, &pm_title, &pm_sub, &theme, |ui| {
+        setting_row(ui, inner_w, 198.0, &pm_title, &pm_sub, &theme, |ui| {
             egui::Frame::none()
                 .fill(theme.surface_variant)
                 .stroke(Stroke::new(1.0_f32, theme.border))
                 .rounding(Rounding::same(DESKTOP_RADIUS))
                 .inner_margin(egui::Margin::same(2.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         let is_int =
                             app.state.settings.playback_mode == PlaybackModeSetting::Interrupt;
@@ -519,7 +520,7 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
 
         ui.add_space(6.0);
         thin_divider(ui, inner_w, &theme);
-        ui.add_space(8.0);
+        ui.add_space(6.0);
 
         let norm_title = tr(lang, "Auto-Normalize (-16 dBFS)", "توحيد مستوى الصوت تلقائياً");
         let norm_sub = tr(
@@ -554,10 +555,10 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         .fill(theme.surface)
         .stroke(Stroke::new(1.0_f32, theme.border))
         .rounding(Rounding::same(DESKTOP_RADIUS))
-        .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+        .inner_margin(egui::Margin::symmetric(16.0, 10.0))
         .show(ui, |ui| {
-            ui.set_min_width(inner_w + 8.0);
-            ui.set_max_width(inner_w + 8.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.add(
                 egui::Label::new(RichText::new(tip).size(11.5).color(theme.text_secondary)).wrap(),
             );
@@ -732,42 +733,46 @@ fn show_tab_multi_output(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         );
         ui.add_space(10.0);
 
-        // Mirror Source Mode selector (All PC Audio vs Soundboard Only)
+        // Mirror Source Mode selector (clean uniform segmented pill — no oversized loose buttons)
         let all_pc = app.state.settings.mirror_all_pc_audio;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let btn_w = ((inner_w - 8.0) / 2.0).max(160.0);
-            if seg_btn(
-                ui,
-                &tr(
-                    lang,
-                    "All PC Audio (WASAPI Loopback · ~10ms)",
-                    "كامل صوت الحاسوب (WASAPI Loopback · ~10ms)",
-                ),
-                all_pc,
-                btn_w,
-                DESKTOP_BTN_H,
-                &theme,
-            ) && !all_pc
-            {
-                app.state.settings.mirror_all_pc_audio = true;
-                app.engine.set_mirror_all_pc_audio(true);
-                app.state.save();
-            }
-            if seg_btn(
-                ui,
-                &tr(lang, "Soundboard Clips Only", "مقاطع البرنامج فقط"),
-                !all_pc,
-                btn_w,
-                DESKTOP_BTN_H,
-                &theme,
-            ) && all_pc
-            {
-                app.state.settings.mirror_all_pc_audio = false;
-                app.engine.set_mirror_all_pc_audio(false);
-                app.state.save();
-            }
-        });
+        let seg_total_w = inner_w.min(480.0);
+        let seg_btn_w = ((seg_total_w - 8.0) / 2.0).max(140.0);
+        egui::Frame::none()
+            .fill(theme.surface_variant)
+            .stroke(Stroke::new(1.0_f32, theme.border))
+            .rounding(Rounding::same(DESKTOP_RADIUS))
+            .inner_margin(egui::Margin::same(2.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if seg_btn(
+                        ui,
+                        &tr(lang, "All PC Audio (~10ms)", "كامل صوت الحاسوب (~10ms)"),
+                        all_pc,
+                        seg_btn_w,
+                        24.0,
+                        &theme,
+                    ) && !all_pc
+                    {
+                        app.state.settings.mirror_all_pc_audio = true;
+                        app.engine.set_mirror_all_pc_audio(true);
+                        app.state.save();
+                    }
+                    if seg_btn(
+                        ui,
+                        &tr(lang, "Soundboard Clips Only", "مقاطع البرنامج فقط"),
+                        !all_pc,
+                        seg_btn_w,
+                        24.0,
+                        &theme,
+                    ) && all_pc
+                    {
+                        app.state.settings.mirror_all_pc_audio = false;
+                        app.engine.set_mirror_all_pc_audio(false);
+                        app.state.save();
+                    }
+                });
+            });
 
         // Live WASAPI Loopback status strip when All PC Audio mode is active with at least 1 mirror
         let (lb_active, lb_src, lb_err) = app.engine.mirror_loopback_info();
@@ -1154,19 +1159,43 @@ fn show_tab_advanced(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.add_space(12.0);
 
         let stg_title = tr(lang, "APO Pipeline Stage", "مرحلة حقن APO");
-        let stg_sub = tr(
-            lang,
-            "Auto picks LFX for USB class mics and MFX for virtual/OEM mics.",
-            "الوضع التلقائي يختار LFX لمايكروفونات USB و MFX للمايكروفونات الافتراضية.",
-        );
-        setting_row(ui, inner_w, 290.0, &stg_title, &stg_sub, &theme, |ui| {
+        let active_resolved = st
+            .attached_stage
+            .as_deref()
+            .map(|s| s.to_uppercase());
+        let stg_sub = if app.state.settings.apo_stage == "auto" {
+            if let Some(res) = active_resolved {
+                if lang.is_ar() {
+                    shape_for_egui(&format!(
+                        "تلقائي نشط ({res}): يختار LFX لمايكروفونات USB و MFX للمكسرات الافتراضية."
+                    ))
+                } else {
+                    format!(
+                        "Auto active ({res}): picks LFX for USB class mics and MFX for virtual/OEM mics."
+                    )
+                }
+            } else {
+                tr(
+                    lang,
+                    "Auto picks LFX for USB class mics and MFX for virtual/OEM mics.",
+                    "الوضع التلقائي يختار LFX لمايكروفونات USB و MFX للمايكروفونات الافتراضية.",
+                )
+            }
+        } else {
+            tr(
+                lang,
+                "Manual override active. Switch back to Auto for automatic mic detection.",
+                "التحكم اليدوي مفعل. ارجع إلى Auto للاختيار التلقائي حسب نوع المايك.",
+            )
+        };
+        setting_row(ui, inner_w, 286.0, &stg_title, &stg_sub, &theme, |ui| {
             egui::Frame::none()
                 .fill(theme.surface_variant)
                 .stroke(Stroke::new(1.0_f32, theme.border))
                 .rounding(Rounding::same(DESKTOP_RADIUS))
                 .inner_margin(egui::Margin::same(2.0))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         for (code, label, w) in [
                             ("auto", "Auto", 56.0),
@@ -1490,14 +1519,15 @@ fn setting_row(
     theme: &AppThemeData,
     right_content: impl FnOnce(&mut Ui),
 ) {
-    let (row_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, 38.0), Sense::hover());
+    let row_h = 44.0_f32;
+    let (row_r, _) = ui.allocate_exact_size(Vec2::new(inner_w, row_h), Sense::hover());
     let left_r = Rect::from_min_size(
         row_r.min,
-        Vec2::new((inner_w - right_w - 14.0).max(120.0), 38.0),
+        Vec2::new((inner_w - right_w - 16.0).max(120.0), row_h),
     );
     let right_r = Rect::from_min_size(
         Pos2::new(row_r.right() - right_w, row_r.top()),
-        Vec2::new(right_w, 38.0),
+        Vec2::new(right_w, row_h),
     );
 
     let tp = ui.painter().with_clip_rect(left_r);

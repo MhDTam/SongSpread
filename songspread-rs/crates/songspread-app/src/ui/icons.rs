@@ -44,6 +44,9 @@ pub enum Icon {
     Close,
     Minimize,
     Maximize,
+    Restore,
+    Fullscreen,
+    ExitFullscreen,
     Sliders,
 }
 
@@ -257,6 +260,28 @@ pub fn paint_icon(p: &Painter, center: Pos2, size: f32, icon: Icon, color: Color
         Icon::Maximize => {
             let r = Rect::from_min_max(pt(-0.48, -0.48), pt(0.48, 0.48));
             p.rect_stroke(r, Rounding::same(1.5), thin);
+        }
+        Icon::Restore => {
+            let front = Rect::from_min_max(pt(-0.56, -0.28), pt(0.28, 0.56));
+            p.rect_stroke(front, Rounding::same(1.2), thin);
+            p.line_segment([pt(-0.28, -0.56), pt(0.56, -0.56)], thin);
+            p.line_segment([pt(0.56, -0.56), pt(0.56, 0.28)], thin);
+            p.line_segment([pt(-0.28, -0.56), pt(-0.28, -0.28)], thin);
+            p.line_segment([pt(0.28, 0.28), pt(0.56, 0.28)], thin);
+        }
+        Icon::Fullscreen => {
+            // Crisp 4 outward corner brackets
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                p.line_segment([pt(sx * 0.62, sy * 0.22), pt(sx * 0.62, sy * 0.62)], thin);
+                p.line_segment([pt(sx * 0.22, sy * 0.62), pt(sx * 0.62, sy * 0.62)], thin);
+            }
+        }
+        Icon::ExitFullscreen => {
+            // Crisp 4 inward corner brackets
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                p.line_segment([pt(sx * 0.22, sy * 0.62), pt(sx * 0.22, sy * 0.22)], thin);
+                p.line_segment([pt(sx * 0.62, sy * 0.22), pt(sx * 0.22, sy * 0.22)], thin);
+            }
         }
     }
 }

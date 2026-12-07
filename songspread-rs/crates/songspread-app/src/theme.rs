@@ -398,7 +398,7 @@ impl AppThemeData {
         visuals.hyperlink_color = self.primary_light;
         visuals.override_text_color = Some(self.text_primary);
 
-        let r6 = Rounding::same(8.0);
+        let r6 = Rounding::same(6.0);
 
         visuals.widgets.noninteractive.bg_fill = self.surface_variant;
         visuals.widgets.noninteractive.weak_bg_fill = self.surface;
@@ -432,6 +432,12 @@ impl AppThemeData {
         visuals.widgets.active.rounding = r6;
 
         ctx.set_visuals(visuals);
+        // Enforce uniform 30px desktop control height across all ComboBoxes, buttons, and inputs
+        ctx.style_mut(|s| {
+            s.spacing.interact_size.y = 30.0;
+            s.spacing.button_padding = egui::vec2(10.0, 5.0);
+            s.spacing.combo_height = 240.0;
+        });
     }
 }
 

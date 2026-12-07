@@ -414,13 +414,14 @@ pub fn attach_to_capture_device(
     Ok(())
 }
 
-/// Decide whether a capture endpoint should use Legacy `LFX` or Modern `MFX`:
+/// Decide whether a capture endpoint should use Legacy `LFX` or Modern `MFX` in `Auto` mode:
 /// Generic Windows USB Audio Class (`usbaudio.sys`) mics without OEM modern FX keys in their
-/// original backup silently ignore `MFX` on Windows 10/11 — they require `LFX`!
+/// original backup silently ignore `MFX` on Windows 10/11 — `Auto` picks `LFX` for them, and
+/// `MFX` for virtual mixers & OEM drivers! Explicit manual stages always honor the user's choice.
 fn resolve_effective_stage(guid: &str, dev_path: &str, requested: ApoStage) -> ApoStage {
     match requested {
-        ApoStage::Lfx | ApoStage::Sfx | ApoStage::Efx => requested,
-        ApoStage::Auto | ApoStage::Mfx => {
+        ApoStage::Lfx | ApoStage::Mfx | ApoStage::Sfx | ApoStage::Efx => requested,
+        ApoStage::Auto => {
             let props_path = format!("{dev_path}\\Properties");
             let enumerator = query_sz(&props_path, "{a45c254e-df1c-4efd-8020-67d146a850e0},24")
                 .unwrap_or_default();

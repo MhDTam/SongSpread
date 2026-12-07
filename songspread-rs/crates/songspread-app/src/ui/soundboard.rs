@@ -49,13 +49,17 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
         )
     };
 
+    let raw_w = ui.available_width().max(380.0);
+    let max_canvas_w = 1440.0_f32;
+    let h_pad = (((raw_w - max_canvas_w) * 0.5).max(24.0)).floor();
+
     egui::Frame::none()
-        .inner_margin(egui::Margin::symmetric(24.0, 16.0))
+        .inner_margin(egui::Margin::symmetric(h_pad, 16.0))
         .show(ui, |ui| {
             let avail_w = ui.available_width().max(340.0);
             // Shared content width so header, toolbar, table header, and scrollable rows
-            // align to the EXACT same right edge!
-            let content_w = (avail_w - 14.0).max(320.0);
+            // align to the EXACT same right edge (and stay balanced on ultrawide monitors)!
+            let content_w = (avail_w - 14.0).clamp(320.0, max_canvas_w);
 
             // Back link when inside a playlist (directional arrow mirrors in Arabic RTL!)
             if app.opened_playlist_id.is_some() {
@@ -385,9 +389,9 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                             }
                         }
                         ViewMode::Grid => {
-                            let grid_w = (ui.available_width() - 8.0).max(240.0);
+                            let grid_w = content_w.min(ui.available_width() - 8.0).max(240.0);
                             let gap = 10.0_f32;
-                            let cols = ((grid_w + gap) / (210.0 + gap)).floor().clamp(2.0, 5.0)
+                            let cols = ((grid_w + gap) / (215.0 + gap)).floor().clamp(2.0, 6.0)
                                 as usize;
                             let card_w = (grid_w - gap * (cols as f32 - 1.0)) / cols as f32;
 

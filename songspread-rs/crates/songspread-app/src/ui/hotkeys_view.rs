@@ -16,11 +16,15 @@ pub fn show_hotkeys(app: &mut SongSpreadApp, ui: &mut Ui) {
     let theme = app.theme();
     let lang = app.lang();
 
+    let raw_w = ui.available_width().max(360.0);
+    let max_content_w = 860.0_f32;
+    let h_pad = (((raw_w - max_content_w) * 0.5).max(24.0)).floor();
+
     egui::Frame::none()
-        .inner_margin(egui::Margin::symmetric(24.0, 16.0))
+        .inner_margin(egui::Margin::symmetric(h_pad, 16.0))
         .show(ui, |ui| {
             let avail_w = ui.available_width().max(320.0);
-            let content_w = avail_w.min(820.0);
+            let content_w = avail_w.min(max_content_w);
             ui.set_max_width(content_w);
 
             ui.label(
