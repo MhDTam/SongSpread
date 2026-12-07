@@ -7,7 +7,9 @@ use crate::app::{HotkeyTarget, MediaHotkeyKind, SongSpreadApp};
 use crate::arabic::shape_for_egui;
 use crate::i18n::tr;
 use crate::models::HotkeyCombo;
-use crate::ui::widgets::{card_frame, secondary_btn, sliding_tab_bar, DESKTOP_BTN_H, DESKTOP_RADIUS};
+use crate::ui::widgets::{
+    card_frame, secondary_btn, sliding_tab_bar, toggle_switch, DESKTOP_BTN_H, DESKTOP_RADIUS,
+};
 
 /// Desktop Global Hotkeys screen with uniform 30px controls, crisp active tabs, and En/Ar i18n.
 pub fn show_hotkeys(app: &mut SongSpreadApp, ui: &mut Ui) {
@@ -115,6 +117,54 @@ fn show_media_controls_tab(app: &mut SongSpreadApp, ui: &mut Ui, content_w: f32)
         .id_salt("media_hotkeys_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // Dedicated Hardware Media Keys toggle card (Corsair, Logitech, Razer, etc.)
+            card_frame(&theme)
+                .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                .show(ui, |ui| {
+                    let row_w = (content_w - 36.0).max(260.0);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(row_w, 38.0), Sense::hover());
+                    let left_r =
+                        Rect::from_min_size(r.min, Vec2::new((row_w - 56.0).max(160.0), 38.0));
+                    let right_r =
+                        Rect::from_min_size(Pos2::new(r.right() - 46.0, r.top()), Vec2::new(46.0, 38.0));
+                    let tp = ui.painter().with_clip_rect(left_r);
+                    tp.text(
+                        Pos2::new(left_r.left(), left_r.center().y - 8.0),
+                        egui::Align2::LEFT_CENTER,
+                        tr(
+                            lang,
+                            "Keyboard hardware media keys (Play/Pause, Next, Prev, Stop)",
+                            "أزرار الوسائط على الكيبورد (تشغيل/إيقاف مؤقت، التالي، السابق، إيقاف)",
+                        ),
+                        egui::FontId::proportional(12.5),
+                        theme.text_primary,
+                    );
+                    tp.text(
+                        Pos2::new(left_r.left(), left_r.center().y + 8.5),
+                        egui::Align2::LEFT_CENTER,
+                        tr(
+                            lang,
+                            "Works automatically with dedicated media buttons on Corsair and all Windows keyboards",
+                            "تعمل تلقائياً مع أزرار الوسائط المخصصة في كيبوردات كورسير وجميع كيبوردات ويندوز",
+                        ),
+                        egui::FontId::proportional(11.0),
+                        theme.text_hint,
+                    );
+                    let mut r_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(right_r)
+                            .layout(Layout::right_to_left(Align::Center)),
+                    );
+                    let mut hw = app.state.settings.hardware_media_keys;
+                    if toggle_switch(&mut r_ui, &mut hw, &theme).changed() {
+                        app.state.settings.hardware_media_keys = hw;
+                        app.resync_hotkeys();
+                        app.state.save();
+                    }
+                });
+
+            ui.add_space(10.0);
+
             card_frame(&theme)
                 .inner_margin(egui::Margin::symmetric(12.0, 6.0))
                 .show(ui, |ui| {

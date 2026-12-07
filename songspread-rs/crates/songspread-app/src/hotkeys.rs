@@ -200,6 +200,40 @@ impl GlobalHotkeyManager {
             HotkeyAction::StreamVolumeDown,
         );
 
+        // Built-in support for dedicated keyboard hardware media keys (Corsair, Logitech, Razer, etc.)
+        if settings.hardware_media_keys {
+            let media_defaults: &[(u32, &str, HotkeyAction)] = &[
+                (0xB3, "Media Play/Pause", HotkeyAction::PlayPause),
+                (0xB2, "Media Stop", HotkeyAction::StopAll),
+                (0xB0, "Media Next", HotkeyAction::NextClip),
+                (0xB1, "Media Prev", HotkeyAction::PreviousClip),
+            ];
+            for (vk, label, action) in media_defaults {
+                let already_bound = bindings.iter().any(|b| {
+                    b.combo.vk_code == *vk
+                        && !b.combo.ctrl
+                        && !b.combo.alt
+                        && !b.combo.shift
+                        && !b.combo.win
+                });
+                if !already_bound {
+                    bindings.push(HotkeyBinding {
+                        id: next_id,
+                        combo: HotkeyCombo {
+                            ctrl: false,
+                            alt: false,
+                            shift: false,
+                            win: false,
+                            vk_code: *vk,
+                            label: (*label).to_string(),
+                        },
+                        action: action.clone(),
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+
         let mut clip_requests = Vec::with_capacity(clips.len());
         for clip in clips {
             clip_requests.push(PlayRequest {
@@ -339,10 +373,15 @@ fn execute_action_direct(
     }
 }
 
-/// Detect physical Numpad keys via Win32 `GetAsyncKeyState` during hotkey capture,
-/// because egui maps Numpad 0-9 to the same `Key::Num0..Num9` as top-row numbers.
+/// Detect physical Numpad & dedicated hardware media keys (Corsair, Logitech, Razer, etc.)
+/// via Win32 `GetAsyncKeyState` during hotkey capture, because egui/winit either maps Numpad
+/// to top-row numbers or drops hardware media key events completely.
 pub fn detect_pressed_numpad_vk() -> Option<(u32, &'static str)> {
-    const NUMPAD_KEYS: &[(i32, u32, &str)] = &[
+    const SPECIAL_KEYS: &[(i32, u32, &str)] = &[
+        (0xB3, 0xB3, "Media Play/Pause"),
+        (0xB2, 0xB2, "Media Stop"),
+        (0xB0, 0xB0, "Media Next"),
+        (0xB1, 0xB1, "Media Prev"),
         (0x60, 0x60, "Num0"),
         (0x61, 0x61, "Num1"),
         (0x62, 0x62, "Num2"),
@@ -360,7 +399,26 @@ pub fn detect_pressed_numpad_vk() -> Option<(u32, &'static str)> {
         (0x6F, 0x6F, "Num/"),
     ];
     unsafe {
-        for &(vk_i32, vk_u32, name) in NUMPAD_KEYS {
+        for &(vk_i32, vk_u32, name) in SPECIAL_KEYS {
+            if (GetAsyncKeyState(vk_i32) as u16 & 0x8000) != 0 {
+                return Some((vk_u32, name));
+            }
+        }
+    }
+    None
+}
+
+/// Detect dedicated hardware media keys independently of egui events (since winit does not emit
+/// `egui::Event::Key` for `VK_MEDIA_*`).
+pub fn detect_pressed_media_vk() -> Option<(u32, &'static str)> {
+    const MEDIA_KEYS: &[(i32, u32, &str)] = &[
+        (0xB3, 0xB3, "Media Play/Pause"),
+        (0xB2, 0xB2, "Media Stop"),
+        (0xB0, 0xB0, "Media Next"),
+        (0xB1, 0xB1, "Media Prev"),
+    ];
+    unsafe {
+        for &(vk_i32, vk_u32, name) in MEDIA_KEYS {
             if (GetAsyncKeyState(vk_i32) as u16 & 0x8000) != 0 {
                 return Some((vk_u32, name));
             }
@@ -479,6 +537,20 @@ mod tests {
             assert!(reg.is_ok(), "RegisterHotKey failed: {:?}", reg);
             let unreg = UnregisterHotKey(HWND::default(), 9991);
             assert!(unreg.is_ok(), "UnregisterHotKey failed: {:?}", unreg);
+        }
+    }
+
+    #[test]
+    fn test_win32_register_hardware_media_keys() {
+        // Verify Corsair/Windows hardware media keys (Play/Pause, Stop, Next, Prev) register cleanly
+        unsafe {
+            let mods = HOT_KEY_MODIFIERS(MOD_NOREPEAT.0);
+            for (i, &vk) in [0xB3u32, 0xB2, 0xB0, 0xB1].iter().enumerate() {
+                let id = 9992 + i as i32;
+                let reg = RegisterHotKey(HWND::default(), id, mods, vk);
+                assert!(reg.is_ok(), "RegisterHotKey(VK 0x{vk:X}) failed: {:?}", reg);
+                let _ = UnregisterHotKey(HWND::default(), id);
+            }
         }
     }
 }

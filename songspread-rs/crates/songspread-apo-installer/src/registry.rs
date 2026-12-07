@@ -100,11 +100,43 @@ pub struct ApoDeviceStatus {
     pub enhancements_enabled: bool,
 }
 
-/// Canonical install path for `songspread_apo.dll`: `C:\Windows\System32\songspread_apo.dll`
-/// (exact same trusted system directory used by Soundpad's `UniteFx.dll` so `audiodg.exe` always loads it cleanly).
-pub fn canonical_dll_path() -> PathBuf {
+fn system32_dir() -> PathBuf {
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    PathBuf::from(windir).join("System32").join("songspread_apo.dll")
+    PathBuf::from(windir).join("System32")
+}
+
+/// Deterministic FNV-1a 32-bit hash of DLL bytes so each new APO build gets a unique filename
+/// (`songspread_apo_<8hex>.dll`) in System32. That lets `audiodg.exe` hot-load updated APO DLLs
+/// via per-endpoint `IPolicyConfig` reload WITHOUT EVER stopping `Audiosrv` (which would wipe
+/// virtual audio mixer selections like SteelSeries GG Sonar!).
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut h: u32 = 0x811C_9DC5;
+    for &b in bytes {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
+}
+
+/// Best-effort cleanup of old unlocked `songspread_apo*.dll` files in System32.
+fn cleanup_old_apo_dlls(keep_path: &Path) {
+    let sys32 = system32_dir();
+    if let Ok(entries) = std::fs::read_dir(&sys32) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p == keep_path {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if lower.starts_with("songspread_apo")
+                    && (lower.ends_with(".dll") || lower.ends_with(".dll.old"))
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
 }
 
 /// Extract `{GUID}` from a full Windows MMDevice endpoint ID like `{0.0.1.00000000}.{GUID}`.
@@ -118,18 +150,20 @@ pub fn extract_endpoint_guid(endpoint_id: &str) -> String {
 
 /// Result of installing/registering the APO DLL and COM metadata.
 pub struct InstallOutcome {
-    /// `true` only if `DisableProtectedAudioDG` changed `0 -> 1` OR the DLL binary changed on disk
-    /// (requiring a single graceful `Audiosrv` restart so `audiodg.exe` picks it up).
+    /// `true` ONLY if `DisableProtectedAudioDG` changed `0 -> 1` (first-time setup on a fresh PC).
+    /// DLL upgrades NEVER need an `Audiosrv` restart thanks to content-hashed DLL paths!
     pub needs_audiosrv_restart: bool,
+    /// `true` if a newer APO DLL was written & registered in `InprocServer32` (needs single-mic hot reload).
+    pub dll_updated: bool,
 }
 
-/// Install `songspread_apo.dll` into `C:\Windows\System32\` with proper ACLs,
+/// Install `songspread_apo_<hash>.dll` into `C:\Windows\System32\` with proper ACLs,
 /// enable `DisableProtectedAudioDG`, and register COM + AudioEngine APO metadata.
 pub fn install_and_register_com(source_dll: &Path) -> Result<InstallOutcome, String> {
-    let dest = canonical_dll_path();
-    if let Some(dir) = dest.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    let src_bytes = std::fs::read(source_dll)
+        .map_err(|e| format!("Failed to read source APO DLL {}: {e}", source_dll.display()))?;
+    let hash = fnv1a_hex(&src_bytes);
+    let dest = system32_dir().join(format!("songspread_apo_{hash}.dll"));
 
     let prev_disable_protected = query_dword(
         "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",
@@ -138,36 +172,30 @@ pub fn install_and_register_com(source_dll: &Path) -> Result<InstallOutcome, Str
     .unwrap_or(0)
         != 0;
 
-    // Check if the installed System32 DLL is already byte-for-byte identical so we don't
-    // disrupt Windows Audio or SteelSeries GG Sonar unnecessarily!
-    let dll_already_current = dest.exists()
-        && match (std::fs::read(source_dll), std::fs::read(&dest)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        };
+    let inproc_key = format!("SOFTWARE\\Classes\\CLSID\\{APO_CLSID_STR}\\InprocServer32");
+    let prev_inproc = query_sz(&inproc_key, "");
+    let dest_str = dest.to_string_lossy().to_string();
 
-    let mut dll_changed = false;
-    if !dll_already_current && source_dll.canonicalize().ok() != dest.canonicalize().ok() {
-        let old_path = dest.with_extension("dll.old");
-        let _ = std::fs::remove_file(&old_path);
-        // On Windows, an in-use DLL can be atomically renamed (`dll -> dll.old`) and replaced
-        // WITHOUT stopping AudioEndpointBuilder or force-killing audiodg.exe!
-        if std::fs::copy(source_dll, &dest).is_err() {
-            if std::fs::rename(&dest, &old_path).is_err() {
-                // Only if rename also fails (locked without FILE_SHARE_DELETE), gracefully stop Audiosrv only
-                let _ = Command::new("net").args(["stop", "Audiosrv", "/y"]).output();
-                let _ = std::fs::rename(&dest, &old_path);
-            }
-            std::fs::copy(source_dll, &dest)
-                .map_err(|e| format!("Failed to copy APO DLL to {}: {e}", dest.display()))?;
+    let dll_already_current = dest.exists()
+        && prev_inproc
+            .as_deref()
+            .map(|p| p.eq_ignore_ascii_case(&dest_str))
+            .unwrap_or(false)
+        && std::fs::read(&dest).map(|b| b == src_bytes).unwrap_or(false);
+
+    let mut dll_updated = false;
+    if !dll_already_current {
+        if !dest.exists() || std::fs::read(&dest).map(|b| b != src_bytes).unwrap_or(true) {
+            std::fs::write(&dest, &src_bytes)
+                .map_err(|e| format!("Failed to write APO DLL to {}: {e}", dest.display()))?;
         }
-        dll_changed = true;
+        dll_updated = true;
     }
 
     // Grant Read & Execute permissions to LOCAL SERVICE, SYSTEM, Users, ALL APPLICATION PACKAGES
     let _ = grant_apo_file_permissions(&dest);
 
-    // 1. Set DisableProtectedAudioDG = 1 (standard Equalizer APO mechanism for unsigned user-mode APO)
+    // 1. Set DisableProtectedAudioDG = 1 (standard mechanism for unsigned user-mode APO)
     if !prev_disable_protected {
         set_dword(
             "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Audio",
@@ -176,12 +204,14 @@ pub fn install_and_register_com(source_dll: &Path) -> Result<InstallOutcome, Str
         )?;
     }
 
-    // 2. Register COM CLSID
+    // 2. Register COM CLSID -> content-hashed DLL path
     let clsid_key = format!("SOFTWARE\\Classes\\CLSID\\{APO_CLSID_STR}");
-    set_sz(&clsid_key, "", "SongSpread Zero-Latency Rust APO")?;
-    let inproc_key = format!("{clsid_key}\\InprocServer32");
-    set_sz(&inproc_key, "", &dest.to_string_lossy())?;
+    set_sz(&clsid_key, "", "SongSpread Zero-Latency APO")?;
+    set_sz(&inproc_key, "", &dest_str)?;
     set_sz(&inproc_key, "ThreadingModel", "Both")?;
+
+    // Clean up any old unlocked songspread_apo*.dll versions in System32
+    cleanup_old_apo_dlls(&dest);
 
     // 3. Register under AudioEngine\AudioProcessingObjects matching Soundpad (UniteFx) bit-for-bit
     let ae_key = format!("SOFTWARE\\Classes\\AudioEngine\\AudioProcessingObjects\\{APO_CLSID_STR}");
@@ -208,19 +238,21 @@ pub fn install_and_register_com(source_dll: &Path) -> Result<InstallOutcome, Str
     )?;
 
     Ok(InstallOutcome {
-        needs_audiosrv_restart: !prev_disable_protected || dll_changed,
+        needs_audiosrv_restart: !prev_disable_protected,
+        dll_updated,
     })
 }
 
 /// Attach our APO to a single stage (`EFX`, `MFX`, `SFX`, or `LFX`) of a Capture endpoint.
-/// Automatically takes TrustedInstaller ownership of the endpoint & FxProperties (creating
-/// FxProperties if the driver didn't create one yet), backs up OEM values once, enables
-/// enhancements, sets PKEY_FX_Association & ProcessingModes, and reloads ONLY the target mic
-/// via `IPolicyConfig` (falling back to a clean `Audiosrv`-only restart only when strictly needed).
+/// Automatically detaches any other capture endpoints, takes TrustedInstaller ownership,
+/// backs up OEM values once, enables enhancements, sets PKEY_FX_Association & ProcessingModes,
+/// and hot-reloads ONLY the target mic via `IPolicyConfig` (never restarting `Audiosrv` after
+/// initial `DisableProtectedAudioDG` setup!).
 pub fn attach_to_capture_device(
     device_guid: &str,
     stage: ApoStage,
     force_audiosrv_restart: bool,
+    dll_updated: bool,
 ) -> Result<(), String> {
     let guid = extract_endpoint_guid(device_guid);
     let dev_path = format!(
@@ -325,7 +357,7 @@ pub fn attach_to_capture_device(
     //    gracefully restart ONLY `Audiosrv` (NEVER stop `AudioEndpointBuilder`!).
     if force_audiosrv_restart {
         restart_audio_engine();
-    } else if !already_attached_same_stage {
+    } else if dll_updated || !already_attached_same_stage {
         if let Err(e) = reload_single_capture_endpoint(device_guid) {
             eprintln!("Single-endpoint hot reload fallback ({e}); reloading Audiosrv only...");
             restart_audio_engine();

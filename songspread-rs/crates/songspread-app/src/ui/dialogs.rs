@@ -5,7 +5,7 @@ use egui::{Color32, Pos2, RichText, Rounding, Sense, Stroke, Vec2};
 use crate::anim::{anim_bool, entrance_transition, lerp_color, with_alpha_mul};
 use crate::app::{HotkeyTarget, SongSpreadApp};
 use crate::arabic::shape_for_egui;
-use crate::hotkeys::{detect_pressed_numpad_vk, egui_key_to_vk};
+use crate::hotkeys::{detect_pressed_media_vk, detect_pressed_numpad_vk, egui_key_to_vk};
 use crate::i18n::{tr, AppLanguage};
 use crate::models::{HotkeyCombo, Soundboard};
 use crate::theme::CLIP_COLOR_PRESETS;
@@ -771,6 +771,26 @@ fn show_hotkey_capture_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
             cancelled = true;
             return;
         }
+        // Poll dedicated hardware media keys (Corsair / Logitech / Razer Play/Pause, Next, Prev, Stop)
+        // directly via Win32 because winit drops them before creating egui::Event::Key.
+        if let Some((vk, name)) = detect_pressed_media_vk() {
+            let label = HotkeyCombo::format_label(
+                i.modifiers.ctrl,
+                i.modifiers.alt,
+                i.modifiers.shift,
+                false,
+                name,
+            );
+            captured = Some(HotkeyCombo {
+                ctrl: i.modifiers.ctrl,
+                alt: i.modifiers.alt,
+                shift: i.modifiers.shift,
+                win: false,
+                vk_code: vk,
+                label,
+            });
+            return;
+        }
         for ev in &i.events {
             if let egui::Event::Key {
                 key,
@@ -801,6 +821,9 @@ fn show_hotkey_capture_modal(app: &mut SongSpreadApp, ctx: &egui::Context) {
             }
         }
     });
+
+    // Keep polling smoothly while capture dialog is open so hardware media keys register instantly
+    ctx.request_repaint_after(std::time::Duration::from_millis(25));
 
     let (m_alpha, m_y) = entrance_transition(ctx, app.modal_opened_at, 0.20, 12.0);
 

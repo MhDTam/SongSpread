@@ -6,7 +6,7 @@
 ; ============================================
 
 #define MyAppName "SongSpread"
-#define MyAppVersion "2.0.3"
+#define MyAppVersion "2.0.4"
 #define MyAppPublisher "MhDTam"
 #define MyAppURL "https://github.com/MhDTam/SongSpread"
 #define MyAppExeName "songspread.exe"
@@ -24,6 +24,10 @@ AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 DefaultDirName={localappdata}\{#MyAppName}
 DefaultGroupName={#MyAppName}
+; ALWAYS allow choosing a custom install drive/folder (even when upgrading an existing install!)
+DisableDirPage=no
+UsePreviousAppDir=yes
+AppendDefaultDirName=yes
 DisableProgramGroupPage=yes
 
 ; Per-user install, NO admin required (APO helper elevates only on one-click mic activation)

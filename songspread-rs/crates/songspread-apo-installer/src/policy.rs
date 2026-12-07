@@ -158,6 +158,21 @@ impl PolicyConfigHandle {
         }
         Ok(())
     }
+
+    pub fn set_endpoint_visibility(&self, full_endpoint_id: &str, visible: bool) -> Result<(), String> {
+        let wide = HSTRING::from(full_endpoint_id);
+        let hr = unsafe {
+            (self.vtbl().set_endpoint_visibility)(
+                self.raw,
+                PCWSTR(wide.as_ptr()),
+                if visible { 1 } else { 0 },
+            )
+        };
+        if hr.is_err() {
+            return Err(format!("SetEndpointVisibility failed: {hr:?}"));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for PolicyConfigHandle {
@@ -186,18 +201,27 @@ pub fn full_capture_endpoint_id(device_id_or_guid: &str) -> String {
 }
 
 /// Reload the APO graph for a single capture endpoint WITHOUT restarting `Audiosrv` or
-/// `AudioEndpointBuilder`, and WITHOUT disconnecting the microphone.
+/// `AudioEndpointBuilder`, keeping every headset & virtual audio mixer (e.g. SteelSeries GG)
+/// 100% untouched!
 ///
-/// Works identically to toggling "Enable Audio Enhancements" OFF -> ON in Windows Sound Settings.
+/// Level 1: Toggle `PKEY_AudioEndpoint_Disable_SysFx` (1 -> 0) — mic never even disconnects!
+/// Level 2: Fallback to `SetEndpointVisibility` (0 -> 1) on ONLY this single mic.
 pub fn reload_single_capture_endpoint(device_id_or_guid: &str) -> Result<(), String> {
     let full_id = full_capture_endpoint_id(device_id_or_guid);
     let pc = PolicyConfigHandle::open()?;
 
-    // Toggle Disable_SysFx: 1 (disable effects) -> pause -> 0 (re-enable effects)
-    // This forces Windows Audio to re-read FxProperties for ONLY this single endpoint.
-    pc.set_disable_sysfx(&full_id, true)?;
-    thread::sleep(Duration::from_millis(150));
-    pc.set_disable_sysfx(&full_id, false)?;
+    // Level 1: Toggle Disable_SysFx: 1 (disable effects) -> pause -> 0 (re-enable effects)
+    if pc.set_disable_sysfx(&full_id, true).is_ok() {
+        thread::sleep(Duration::from_millis(160));
+        if pc.set_disable_sysfx(&full_id, false).is_ok() {
+            return Ok(());
+        }
+    }
+
+    // Level 2: Fallback — cycle visibility of ONLY this single capture endpoint (zero headset impact!)
+    pc.set_endpoint_visibility(&full_id, false)?;
+    thread::sleep(Duration::from_millis(200));
+    pc.set_endpoint_visibility(&full_id, true)?;
     Ok(())
 }
 

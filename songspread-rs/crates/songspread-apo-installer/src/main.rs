@@ -62,9 +62,12 @@ fn main() {
                     std::process::exit(3);
                 }
             };
-            if let Err(e) =
-                attach_to_capture_device(&device_id, stage, outcome.needs_audiosrv_restart)
-            {
+            if let Err(e) = attach_to_capture_device(
+                &device_id,
+                stage,
+                outcome.needs_audiosrv_restart,
+                outcome.dll_updated,
+            ) {
                 eprintln!("Attach failed: {e}");
                 std::process::exit(4);
             }

@@ -187,6 +187,9 @@ pub struct AudioSettings {
     pub language: AppLanguage,
     #[serde(default)]
     pub language_chosen: bool,
+    /// Automatically bind keyboard hardware media keys (Play/Pause, Stop, Next, Prev) to SongSpread.
+    #[serde(default = "default_true")]
+    pub hardware_media_keys: bool,
 }
 
 impl Default for AudioSettings {
@@ -214,6 +217,7 @@ impl Default for AudioSettings {
             quick_setup_done: false,
             language: AppLanguage::En,
             language_chosen: false,
+            hardware_media_keys: true,
         }
     }
 }
