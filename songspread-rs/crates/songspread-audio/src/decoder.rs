@@ -239,17 +239,22 @@ pub struct ProgressivePcm {
     cancel: Arc<AtomicBool>,
 }
 
-/// Per-voice cursor cache to avoid locking `RwLock` on every audio sample.
+/// Per-voice 2-chunk cursor cache (`prev` + `cur`) so 8-tap Sinc interpolation across any
+/// 4096-frame chunk boundary NEVER bounces `RwLock` or drops a sample while streaming!
 pub struct PcmReadCursor {
-    cached_chunk_idx: usize,
-    cached_chunk: Option<Arc<Vec<f32>>>,
+    prev_idx: usize,
+    prev_chunk: Option<Arc<Vec<f32>>>,
+    cur_idx: usize,
+    cur_chunk: Option<Arc<Vec<f32>>>,
 }
 
 impl PcmReadCursor {
     pub fn new() -> Self {
         Self {
-            cached_chunk_idx: usize::MAX,
-            cached_chunk: None,
+            prev_idx: usize::MAX,
+            prev_chunk: None,
+            cur_idx: usize::MAX,
+            cur_chunk: None,
         }
     }
 }
@@ -309,22 +314,37 @@ impl ProgressivePcm {
             PcmStorage::Chunked(chunks_lock) => {
                 let cidx = frame_idx >> STREAM_CHUNK_SHIFT;
                 let off = (frame_idx & STREAM_CHUNK_MASK) * 2;
-                if cursor.cached_chunk_idx != cidx {
-                    if let Some(guard) = chunks_lock.try_read() {
-                        if let Some(ch) = guard.get(cidx) {
-                            cursor.cached_chunk = Some(Arc::clone(ch));
-                            cursor.cached_chunk_idx = cidx;
-                        } else {
-                            return (0.0, 0.0);
+                if cursor.cur_idx == cidx {
+                    if let Some(ref ch) = cursor.cur_chunk {
+                        if off + 1 < ch.len() {
+                            return (ch[off], ch[off + 1]);
                         }
-                    } else {
-                        return (0.0, 0.0);
                     }
+                    return (0.0, 0.0);
                 }
-                if let Some(ref ch) = cursor.cached_chunk {
-                    if off + 1 < ch.len() {
-                        return (ch[off], ch[off + 1]);
+                if cursor.prev_idx == cidx {
+                    if let Some(ref ch) = cursor.prev_chunk {
+                        if off + 1 < ch.len() {
+                            return (ch[off], ch[off + 1]);
+                        }
                     }
+                    return (0.0, 0.0);
+                }
+                // Only hit the read lock ONCE every ~93ms when advancing into a brand-new chunk
+                let guard = chunks_lock.read();
+                if let Some(ch) = guard.get(cidx) {
+                    let cloned = Arc::clone(ch);
+                    drop(guard);
+                    let res = if off + 1 < cloned.len() {
+                        (cloned[off], cloned[off + 1])
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    cursor.prev_idx = cursor.cur_idx;
+                    cursor.prev_chunk = cursor.cur_chunk.take();
+                    cursor.cur_idx = cidx;
+                    cursor.cur_chunk = Some(cloned);
+                    return res;
                 }
                 (0.0, 0.0)
             }

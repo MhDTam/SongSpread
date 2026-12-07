@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -192,8 +192,8 @@ struct SharedEngineState {
     primary_pos_ms: AtomicU64,
     primary_dur_ms: AtomicU64,
 
-    // Shared memory IPC to Rust APO
-    ipc: Mutex<Option<IpcRingBuffer>>,
+    // Lock-free Shared Memory IPC to Rust APO (OnceLock => ZERO mutex contention in real-time audio callback!)
+    ipc: OnceLock<IpcRingBuffer>,
     last_ipc_retry: Mutex<Instant>,
     last_apo_heartbeat: AtomicU64,
     last_apo_beat_time: Mutex<Instant>,
@@ -211,7 +211,10 @@ struct SharedEngineState {
 
 impl SharedEngineState {
     fn new() -> Self {
-        let ipc = IpcRingBuffer::open_or_create(true);
+        let ipc = OnceLock::new();
+        if let Some(buf) = IpcRingBuffer::open_or_create(true) {
+            let _ = ipc.set(buf);
+        }
         Self {
             voices: Mutex::new(Vec::new()),
             paused: AtomicBool::new(false),
@@ -234,7 +237,7 @@ impl SharedEngineState {
             primary_clip_id: Mutex::new(None),
             primary_pos_ms: AtomicU64::new(0),
             primary_dur_ms: AtomicU64::new(0),
-            ipc: Mutex::new(ipc),
+            ipc,
             last_ipc_retry: Mutex::new(Instant::now() - Duration::from_secs(5)),
             last_apo_heartbeat: AtomicU64::new(0),
             last_apo_beat_time: Mutex::new(Instant::now() - Duration::from_secs(60)),
@@ -246,14 +249,15 @@ impl SharedEngineState {
     }
 
     fn ensure_ipc(&self) {
-        let mut guard = self.ipc.lock();
-        if guard.is_some() {
+        if self.ipc.get().is_some() {
             return;
         }
         let mut retry = self.last_ipc_retry.lock();
         if retry.elapsed() >= Duration::from_millis(500) {
             *retry = Instant::now();
-            *guard = IpcRingBuffer::open_or_create(true);
+            if let Some(buf) = IpcRingBuffer::open_or_create(true) {
+                let _ = self.ipc.set(buf);
+            }
         }
     }
 }
@@ -286,7 +290,7 @@ impl PlaybackController {
         }
         self.shared.paused.store(false, Ordering::Release);
         self.shared.primary_pos_ms.store(0, Ordering::Relaxed);
-        if let Some(ipc) = self.shared.ipc.lock().as_ref() {
+        if let Some(ipc) = self.shared.ipc.get() {
             ipc.set_injecting(false, false);
         }
         for m in self.shared.mirrors.lock().iter() {
@@ -309,18 +313,15 @@ impl PlaybackController {
         match self.status() {
             PlaybackStatus::Playing => {
                 self.shared.paused.store(true, Ordering::Release);
-                if let Some(ipc) = self.shared.ipc.lock().as_ref() {
+                if let Some(ipc) = self.shared.ipc.get() {
                     ipc.set_injecting(false, false);
                 }
             }
             PlaybackStatus::Paused => {
                 if !self.shared.voices.lock().is_empty() {
+                    // Let `render_block` atomically write fresh pre-fill cushion + Block 0
+                    // before bumping `session_id` (prevents 35ms pre-pause repetition!).
                     self.shared.paused.store(false, Ordering::Release);
-                    if let Some(ipc) = self.shared.ipc.lock().as_ref() {
-                        if self.shared.injection_enabled.load(Ordering::Relaxed) {
-                            ipc.set_injecting(true, true);
-                        }
-                    }
                 }
             }
             PlaybackStatus::Idle => {}
@@ -466,10 +467,8 @@ impl AudioEngine {
             if paused {
                 if was_injecting {
                     was_injecting = false;
-                    if let Some(ipc) = shared.ipc.try_lock() {
-                        if let Some(ipc_buf) = ipc.as_ref() {
-                            ipc_buf.set_injecting(false, false);
-                        }
+                    if let Some(ipc_buf) = shared.ipc.get() {
+                        ipc_buf.set_injecting(false, false);
                     }
                 }
                 return false;
@@ -480,10 +479,7 @@ impl AudioEngine {
             let mode = *shared.injection_mode.lock();
             let inj_enabled = shared.injection_enabled.load(Ordering::Relaxed);
             let apo_sr_opt: Option<u32> = if mode == InjectionMode::NativeApo && inj_enabled {
-                shared
-                    .ipc
-                    .try_lock()
-                    .and_then(|g| g.as_ref().map(|b| b.get_apo_sample_rate()))
+                shared.ipc.get().map(|b| b.get_apo_sample_rate())
             } else {
                 None
             };
@@ -505,10 +501,8 @@ impl AudioEngine {
                     drop(voices);
                     if was_injecting {
                         was_injecting = false;
-                        if let Some(ipc) = shared.ipc.try_lock() {
-                            if let Some(ipc_buf) = ipc.as_ref() {
-                                ipc_buf.set_injecting(false, false);
-                            }
+                        if let Some(ipc_buf) = shared.ipc.get() {
+                            ipc_buf.set_injecting(false, false);
                         }
                     }
                     return false;
@@ -681,49 +675,47 @@ impl AudioEngine {
                     .store(st_peak.to_bits(), Ordering::Relaxed);
             }
 
-            // 1. Feed Native Rust APO Shared Memory IPC (0ms latency, Direct Single-Pass!)
+            // 1. Feed Native Rust APO Shared Memory IPC (0ms latency, 100% lock-free, Direct Single-Pass!)
             if mode == InjectionMode::NativeApo {
-                if let Some(ipc) = shared.ipc.try_lock() {
-                    if let Some(ipc_buf) = ipc.as_ref() {
-                        ipc_buf.set_stream_gain(stream_gain);
-                        let mic_gain =
-                            f32::from_bits(shared.mic_gain_bits.load(Ordering::Relaxed));
-                        ipc_buf.set_mic_gain(mic_gain);
+                if let Some(ipc_buf) = shared.ipc.get() {
+                    ipc_buf.set_stream_gain(stream_gain);
+                    let mic_gain =
+                        f32::from_bits(shared.mic_gain_bits.load(Ordering::Relaxed));
+                    ipc_buf.set_mic_gain(mic_gain);
 
-                        if inj_enabled && any_active {
-                            // On a brand-new playback burst, pre-fill 35ms of clean silence cushion BEFORE
-                            // writing Block 0 and bumping `session_id`! That guarantees `apo.rs` immediately
-                            // wakes up with a full 35ms cushion (zero stale samples, zero initial underrun!).
-                            let starting_burst = !was_injecting;
-                            if starting_burst {
-                                let lead_frames = ((apo_target_sr as usize) * 35 / 1000).max(960);
-                                prefill_zeros.clear();
-                                prefill_zeros.resize(lead_frames * 2, 0.0);
-                                ipc_buf.write_stereo_frames(&prefill_zeros);
-                            }
-
-                            if need_direct_apo {
-                                ipc_buf.write_stereo_frames(&apo_scratch);
-                            } else {
-                                let apo_sr = ipc_buf.get_apo_sample_rate();
-                                if apo_sr == sample_rate {
-                                    ipc_buf.write_stereo_frames(out_stereo);
-                                } else {
-                                    apo_resampler.resample_into(
-                                        out_stereo,
-                                        sample_rate,
-                                        apo_sr,
-                                        &mut apo_scratch,
-                                    );
-                                    ipc_buf.write_stereo_frames(&apo_scratch);
-                                }
-                            }
-                            ipc_buf.set_injecting(true, starting_burst);
-                            was_injecting = true;
-                        } else {
-                            ipc_buf.set_injecting(false, false);
-                            was_injecting = false;
+                    if inj_enabled && any_active {
+                        // On a brand-new playback burst, pre-fill 35ms of clean silence cushion BEFORE
+                        // writing Block 0 and bumping `session_id`! That guarantees `apo.rs` immediately
+                        // wakes up with a full 35ms cushion (zero stale samples, zero initial underrun!).
+                        let starting_burst = !was_injecting;
+                        if starting_burst {
+                            let lead_frames = ((apo_target_sr as usize) * 35 / 1000).max(960);
+                            prefill_zeros.clear();
+                            prefill_zeros.resize(lead_frames * 2, 0.0);
+                            ipc_buf.write_stereo_frames(&prefill_zeros);
                         }
+
+                        if need_direct_apo {
+                            ipc_buf.write_stereo_frames(&apo_scratch);
+                        } else {
+                            let apo_sr = ipc_buf.get_apo_sample_rate();
+                            if apo_sr == sample_rate {
+                                ipc_buf.write_stereo_frames(out_stereo);
+                            } else {
+                                apo_resampler.resample_into(
+                                    out_stereo,
+                                    sample_rate,
+                                    apo_sr,
+                                    &mut apo_scratch,
+                                );
+                                ipc_buf.write_stereo_frames(&apo_scratch);
+                            }
+                        }
+                        ipc_buf.set_injecting(true, starting_burst);
+                        was_injecting = true;
+                    } else {
+                        ipc_buf.set_injecting(false, false);
+                        was_injecting = false;
                     }
                 }
             } else {
@@ -731,10 +723,8 @@ impl AudioEngine {
                     let scaled: Vec<f32> = out_stereo.iter().map(|&s| s * stream_gain).collect();
                     shared.vc_clip_ring.write_stereo(&scaled);
                 }
-                if let Some(ipc) = shared.ipc.try_lock() {
-                    if let Some(ipc_buf) = ipc.as_ref() {
-                        ipc_buf.set_injecting(false, false);
-                    }
+                if let Some(ipc_buf) = shared.ipc.get() {
+                    ipc_buf.set_injecting(false, false);
                 }
             }
 
@@ -1390,7 +1380,7 @@ impl AudioEngine {
         }
         self.shared.paused.store(false, Ordering::Release);
         self.shared.primary_pos_ms.store(0, Ordering::Relaxed);
-        if let Some(ipc) = self.shared.ipc.lock().as_ref() {
+        if let Some(ipc) = self.shared.ipc.get() {
             ipc.set_injecting(false, false);
         }
         for m in self.shared.mirrors.lock().iter() {
@@ -1400,19 +1390,16 @@ impl AudioEngine {
 
     pub fn pause(&self) {
         self.shared.paused.store(true, Ordering::Release);
-        if let Some(ipc) = self.shared.ipc.lock().as_ref() {
+        if let Some(ipc) = self.shared.ipc.get() {
             ipc.set_injecting(false, false);
         }
     }
 
     pub fn resume(&self) {
         if !self.shared.voices.lock().is_empty() {
+            // Let `render_block` atomically write fresh pre-fill cushion + Block 0
+            // before bumping `session_id` (prevents 35ms pre-pause repetition!).
             self.shared.paused.store(false, Ordering::Release);
-            if let Some(ipc) = self.shared.ipc.lock().as_ref() {
-                if self.shared.injection_enabled.load(Ordering::Relaxed) {
-                    ipc.set_injecting(true, true);
-                }
-            }
         }
     }
 
@@ -1493,7 +1480,7 @@ impl AudioEngine {
             .injection_enabled
             .store(enabled, Ordering::Relaxed);
         if !enabled {
-            if let Some(ipc) = self.shared.ipc.lock().as_ref() {
+            if let Some(ipc) = self.shared.ipc.get() {
                 ipc.set_injecting(false, false);
             }
         }
@@ -1523,8 +1510,7 @@ impl AudioEngine {
         let mic = if mode == InjectionMode::NativeApo {
             self.shared
                 .ipc
-                .lock()
-                .as_ref()
+                .get()
                 .map(|ipc| ipc.take_mic_peak())
                 .unwrap_or(0.0)
         } else {
@@ -1552,7 +1538,7 @@ impl AudioEngine {
         self.shared.ensure_ipc();
         let mut status = query_registry_apo_status(device_guid);
 
-        if let Some(ipc) = self.shared.ipc.lock().as_ref() {
+        if let Some(ipc) = self.shared.ipc.get() {
             status.ipc_connected = true;
             status.apo_sample_rate = ipc.get_apo_sample_rate();
             status.apo_channels = ipc.get_apo_channels();

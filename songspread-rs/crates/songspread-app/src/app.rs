@@ -781,7 +781,7 @@ impl eframe::App for SongSpreadApp {
             // Automatic background update checks:
             // - First check 3s after launch
             // - Retry after 60s if offline/failed on boot
-            // - Periodic re-check every 4 hours while open so long sessions always get notified!
+            // - Periodic re-check every 15 minutes while open so long sessions get notified promptly!
             let should_check = match self.last_update_check {
                 None => self.started_at.elapsed() >= Duration::from_secs(3),
                 Some(t) => {
@@ -792,7 +792,7 @@ impl eframe::App for SongSpreadApp {
                     {
                         Duration::from_secs(60)
                     } else {
-                        Duration::from_secs(4 * 3600)
+                        Duration::from_secs(15 * 60)
                     };
                     t.elapsed() >= interval
                 }
