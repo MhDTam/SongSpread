@@ -65,13 +65,18 @@ impl Default for NegotiatedFormat {
 struct RtState {
     fmt: NegotiatedFormat,
     read_pos: u64,
+    /// Fractional sub-sample offset (`0.0..1.0`) for inaudible ±0.15% ASRC clock-drift locking!
+    read_frac: f64,
     last_session_id: u64,
     ipc: Option<IpcRingBuffer>,
     /// Smooth 5ms click-free fade-in / fade-out envelope (0.0..=1.0).
     inj_env: f32,
-    /// Last injected stereo pair for smooth exponential decay on micro-underrun (zero clicks!).
+    /// Last injected stereo pair for smooth exponential decay on fade-out.
     last_inj_l: f32,
     last_inj_r: f32,
+    /// `true` while cleanly waiting for buffer cushion to refill after an OS freeze/underrun
+    /// (prevents continuous 100 Hz buzz from ever happening!).
+    rebuffering: bool,
     /// Fast xorshift32 state for TPDF dithering when writing 16-bit PCM mics.
     dither_rng: u32,
 }
@@ -95,11 +100,13 @@ impl SongSpreadApo {
             rt: UnsafeCell::new(RtState {
                 fmt: NegotiatedFormat::default(),
                 read_pos: 0,
+                read_frac: 0.0,
                 last_session_id: 0,
                 ipc,
                 inj_env: 0.0,
                 last_inj_l: 0.0,
                 last_inj_r: 0.0,
+                rebuffering: false,
                 dither_rng: 0x9E37_79B9,
             }),
         }
@@ -164,6 +171,8 @@ impl SongSpreadApo {
         rt.inj_env = 0.0;
         rt.last_inj_l = 0.0;
         rt.last_inj_r = 0.0;
+        rt.read_frac = 0.0;
+        rt.rebuffering = false;
         if let Some(ipc) = &rt.ipc {
             rt.read_pos = ipc.block().header.write_pos.load(Ordering::Acquire);
             rt.last_session_id = ipc.block().header.session_id.load(Ordering::Acquire);
@@ -524,6 +533,8 @@ impl SongSpreadApo {
             rt.inj_env = 0.0;
             rt.last_inj_l = 0.0;
             rt.last_inj_r = 0.0;
+            rt.read_frac = 0.0;
+            rt.rebuffering = false;
             rt.read_pos = header.write_pos.load(Ordering::Acquire);
             rt.last_session_id = header.session_id.load(Ordering::Acquire);
 
@@ -549,25 +560,51 @@ impl SongSpreadApo {
 
         let session_id = header.session_id.load(Ordering::Acquire);
         let write_pos = header.write_pos.load(Ordering::Acquire);
-        // 15ms jitter cushion absorbs WASAPI 10ms callback variance with snappy start response
-        let cushion = ((fmt.sample_rate as u64) * 15 / 1000).max(360);
-        let max_lag = ((fmt.sample_rate as u64) * 65 / 1000)
-            .max(cushion + 1024)
+
+        // Target 35ms cushion + proportional ±0.15% ASRC clock-drift locking:
+        // Completely absorbs dual-crystal clock drift (Realtek vs Sonar/USB) AND Windows 10-20ms
+        // WASAPI jitter so `rpos` NEVER hits `write_pos` -> ZERO 100Hz buzz ("وزة") forever!
+        let target_cushion = ((fmt.sample_rate as u64) * 35 / 1000).max(960);
+        let refill_thresh = ((fmt.sample_rate as u64) * 28 / 1000).max(768);
+        let max_lag = ((fmt.sample_rate as u64) * 110 / 1000)
+            .max(target_cushion + 2048)
             .min(RING_CAPACITY_FRAMES as u64 - 512);
 
         if is_injecting {
             if session_id != rt.last_session_id {
                 rt.last_session_id = session_id;
-                rt.read_pos = write_pos.saturating_sub(cushion.min(write_pos));
+                rt.read_frac = 0.0;
+                rt.rebuffering = false;
+                rt.read_pos = write_pos.saturating_sub(target_cushion.min(write_pos));
             } else if write_pos.saturating_sub(rt.read_pos) >= max_lag {
-                rt.read_pos = write_pos.saturating_sub(cushion);
+                rt.read_frac = 0.0;
+                rt.read_pos = write_pos.saturating_sub(target_cushion);
             } else if rt.read_pos > write_pos {
+                rt.read_frac = 0.0;
                 rt.read_pos = write_pos;
+                rt.rebuffering = true;
+            }
+        }
+
+        // If we hit an underrun during an OS freeze, wait cleanly until 28ms cushion refills
+        // instead of playing dry 100Hz buzzing fragments!
+        if rt.rebuffering && is_injecting {
+            if write_pos.saturating_sub(rt.read_pos) >= refill_thresh {
+                rt.rebuffering = false;
+                rt.read_frac = 0.0;
             }
         }
 
         let stream_gain = f32::from_bits(header.stream_gain_bits.load(Ordering::Relaxed));
         let mic_gain = f32::from_bits(header.mic_gain_bits.load(Ordering::Relaxed));
+
+        // Compute inaudible ±0.15% proportional ASRC step to keep buffer fill centered at 35ms!
+        // Human pitch JND is 0.5% (5000 ppm); ±0.15% (1500 ppm) is 100% imperceptible yet locks
+        // any two PC crystal clocks (typically 10-100 ppm apart) with zero underruns or drops.
+        let avail_now = write_pos.saturating_sub(rt.read_pos);
+        let err_frames = (avail_now as f64) - (target_cushion as f64);
+        let rate_trim = (err_frames / (target_cushion as f64 * 25.0)).clamp(-0.0015, 0.0015);
+        let asrc_step = 1.0 + rate_trim;
 
         // 5ms click-free fade ramp step per sample
         let ramp_step = 1.0 / ((fmt.sample_rate as f32) * 0.005).max(64.0);
@@ -575,24 +612,43 @@ impl SongSpreadApo {
         let mut last_l = rt.last_inj_l;
         let mut last_r = rt.last_inj_r;
         let mut rpos = rt.read_pos;
+        let mut rfrac = rt.read_frac;
+        let mut rebuf = rt.rebuffering;
         let mut injected_any = false;
 
         for f in 0..valid_frames {
-            let (raw_l, raw_r) = if is_injecting && rpos < write_pos {
-                let (l, r) = ipc.read_frame_pair(rpos);
-                rpos = rpos.wrapping_add(1);
+            let can_read = is_injecting && !rebuf && rpos < write_pos;
+            let (raw_l, raw_r) = if can_read {
+                let (l0, r0) = ipc.read_frame_pair(rpos);
+                let (l1, r1) = if rpos + 1 < write_pos {
+                    ipc.read_frame_pair(rpos + 1)
+                } else {
+                    (l0, r0)
+                };
+                let tf = rfrac as f32;
+                let l = l0 + (l1 - l0) * tf;
+                let r = r0 + (r1 - r0) * tf;
+
+                rfrac += asrc_step;
+                let adv = rfrac.floor() as u64;
+                rpos = rpos.wrapping_add(adv);
+                rfrac -= adv as f64;
+
                 last_l = l;
                 last_r = r;
                 injected_any = true;
                 (l, r)
             } else {
-                // Smooth exponential underrun/stop decay eliminates sharp step clicks!
+                if is_injecting && !rebuf {
+                    // True underrun: enter clean rebuffering so we NEVER produce a 100Hz buzz!
+                    rebuf = true;
+                }
                 last_l *= 0.96;
                 last_r *= 0.96;
                 (last_l, last_r)
             };
 
-            if is_injecting {
+            if is_injecting && !rebuf {
                 env = (env + ramp_step).min(1.0);
             } else {
                 env = (env - ramp_step).max(0.0);
@@ -624,6 +680,8 @@ impl SongSpreadApo {
         }
 
         rt.read_pos = rpos;
+        rt.read_frac = rfrac;
+        rt.rebuffering = rebuf;
         rt.inj_env = env;
         rt.last_inj_l = last_l;
         rt.last_inj_r = last_r;

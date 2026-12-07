@@ -436,8 +436,8 @@ impl AudioEngine {
         let channels = supported.channels() as usize;
         let sample_format = supported.sample_format();
         let mut config: StreamConfig = supported.into();
-        // Use a tight ~10ms WASAPI buffer for instant clip response (instead of ~50-100ms default)
-        config.buffer_size = BufferSize::Fixed((sample_rate / 100).max(256));
+        // Use a balanced 20ms WASAPI buffer (instant feel + 2x immunity to OS scheduling jitter)
+        config.buffer_size = BufferSize::Fixed((sample_rate / 50).max(512));
 
         let shared = Arc::clone(&self.shared);
         let shared_err = Arc::clone(&self.shared);
@@ -454,6 +454,7 @@ impl AudioEngine {
 
         let mut was_injecting = false;
         let mut apo_frame_accum: f64 = 0.0;
+        let mut prefill_zeros: Vec<f32> = Vec::new();
         let mut render_block = move |frame_count: usize, out_stereo: &mut Vec<f32>| -> bool {
             shared.monitor_cb_ticks.fetch_add(1, Ordering::Relaxed);
 
@@ -690,6 +691,17 @@ impl AudioEngine {
                         ipc_buf.set_mic_gain(mic_gain);
 
                         if inj_enabled && any_active {
+                            // On a brand-new playback burst, pre-fill 35ms of clean silence cushion BEFORE
+                            // writing Block 0 and bumping `session_id`! That guarantees `apo.rs` immediately
+                            // wakes up with a full 35ms cushion (zero stale samples, zero initial underrun!).
+                            let starting_burst = !was_injecting;
+                            if starting_burst {
+                                let lead_frames = ((apo_target_sr as usize) * 35 / 1000).max(960);
+                                prefill_zeros.clear();
+                                prefill_zeros.resize(lead_frames * 2, 0.0);
+                                ipc_buf.write_stereo_frames(&prefill_zeros);
+                            }
+
                             if need_direct_apo {
                                 ipc_buf.write_stereo_frames(&apo_scratch);
                             } else {
@@ -706,7 +718,7 @@ impl AudioEngine {
                                     ipc_buf.write_stereo_frames(&apo_scratch);
                                 }
                             }
-                            ipc_buf.set_injecting(true, false);
+                            ipc_buf.set_injecting(true, starting_burst);
                             was_injecting = true;
                         } else {
                             ipc_buf.set_injecting(false, false);
@@ -1316,12 +1328,6 @@ impl AudioEngine {
                 voices.clear();
             }
             voices.push(voice);
-        }
-
-        if let Some(ipc) = shared.ipc.lock().as_ref() {
-            if shared.injection_enabled.load(Ordering::Relaxed) {
-                ipc.set_injecting(true, true);
-            }
         }
 
         shared.paused.store(false, Ordering::Release);

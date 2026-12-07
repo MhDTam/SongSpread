@@ -548,8 +548,16 @@ mod tests {
             for (i, &vk) in [0xB3u32, 0xB2, 0xB0, 0xB1].iter().enumerate() {
                 let id = 9992 + i as i32;
                 let reg = RegisterHotKey(HWND::default(), id, mods, vk);
-                assert!(reg.is_ok(), "RegisterHotKey(VK 0x{vk:X}) failed: {:?}", reg);
-                let _ = UnregisterHotKey(HWND::default(), id);
+                if reg.is_ok() {
+                    let _ = UnregisterHotKey(HWND::default(), id);
+                } else if let Err(e) = reg {
+                    // 0x80070581 (ERROR_HOTKEY_ALREADY_REGISTERED) is expected if SongSpread itself is open
+                    assert_eq!(
+                        e.code().0 as u32,
+                        0x8007_0581,
+                        "RegisterHotKey(VK 0x{vk:X}) unexpected error: {e:?}"
+                    );
+                }
             }
         }
     }

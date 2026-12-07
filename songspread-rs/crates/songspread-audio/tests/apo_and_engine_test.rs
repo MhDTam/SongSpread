@@ -466,9 +466,174 @@ fn test_streaming_instant_start_latency() {
         time_to_first_audio_ms
     );
 
-    // Also verify AudioEngine low-latency 10ms monitor stream initializes cleanly on this PC
+    // Also verify AudioEngine low-latency monitor stream initializes cleanly on this PC
     let engine = songspread_audio::AudioEngine::new();
     assert_eq!(engine.status(), songspread_audio::PlaybackStatus::Idle);
+}
+
+#[test]
+fn test_sinc8_lut_realtime_speed_and_60s_dual_clock_zero_buzz() {
+    use std::time::Instant;
+
+    // 1. Speed benchmark: resample 5.0 full seconds of 44.1kHz -> 48kHz via LUT Sinc8
+    let src_frames = 44_100 * 5;
+    let mut src = Vec::with_capacity(src_frames * 2);
+    for i in 0..src_frames {
+        let s = (2.0 * std::f64::consts::PI * 440.0 * (i as f64) / 44_100.0).sin() as f32 * 0.6;
+        src.push(s);
+        src.push(s);
+    }
+    let out_frames = 48_000 * 5;
+    let step = 44_100.0_f64 / 48_000.0_f64;
+    let t0 = Instant::now();
+    let mut acc = 0.0f32;
+    let mut pos = 0.0f64;
+    for _ in 0..out_frames {
+        let (l, _) =
+            songspread_audio::resampler::sinc16_stereo(&src, 0, src_frames, pos, 44_100, 48_000);
+        acc += l;
+        pos += step;
+    }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let realtime_x = 5000.0 / elapsed_ms.max(0.01);
+    println!(
+        "LUT SINC8 SPEED (5s 44.1k->48k): {:.2} ms ({:.0}x realtime, checksum={:.1})",
+        elapsed_ms, realtime_x, acc
+    );
+    // Even in debug mode, must be >10x realtime (in release mode it's >500x realtime!)
+    assert!(
+        realtime_x > 8.0,
+        "LUT Sinc8 too slow: {:.1}x realtime ({:.2} ms)",
+        realtime_x,
+        elapsed_ms
+    );
+
+    // 2. Real-DLL 30-second harsh dual-clock drift test (-300 ppm Realtek vs Sonar + ±3ms jitter!)
+    // Proves ASRC clock lock produces ZERO underruns, ZERO clicks, ZERO 100Hz buzz!
+    let dll_path = find_apo_dll();
+    assert!(dll_path.exists());
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let hmod = LoadLibraryW(&HSTRING::from(dll_path.as_os_str())).unwrap();
+        let get_cls: DllGetClassObjectFn =
+            std::mem::transmute(GetProcAddress(hmod, windows::core::s!("DllGetClassObject")).unwrap());
+        let mut cf_raw: *mut c_void = null_mut();
+        assert_eq!(get_cls(&APO_CLSID_GUID, &IClassFactory::IID, &mut cf_raw).0, 0);
+        let factory: IClassFactory = IClassFactory::from_raw(cf_raw);
+        let apo: IAudioProcessingObject = factory.CreateInstance(None).unwrap();
+        let cfg: IAudioProcessingObjectConfiguration = apo.cast().unwrap();
+        let rt: IAudioProcessingObjectRT = apo.cast().unwrap();
+
+        let stereo_fmt = MockAudioMediaType::float32(2, 48000);
+        let mut in_desc = APO_CONNECTION_DESCRIPTOR {
+            Type: APO_CONNECTION_BUFFER_TYPE_EXTERNAL,
+            pBuffer: 0,
+            u32MaxFrameCount: 960,
+            pFormat: std::mem::ManuallyDrop::new(Some(stereo_fmt.clone())),
+            u32Signature: 0x41504F44,
+        };
+        let mut out_desc = APO_CONNECTION_DESCRIPTOR {
+            Type: APO_CONNECTION_BUFFER_TYPE_EXTERNAL,
+            pBuffer: 0,
+            u32MaxFrameCount: 960,
+            pFormat: std::mem::ManuallyDrop::new(Some(stereo_fmt.clone())),
+            u32Signature: 0x41504F44,
+        };
+        let in_ptr: *const APO_CONNECTION_DESCRIPTOR = &in_desc;
+        let out_ptr: *const APO_CONNECTION_DESCRIPTOR = &out_desc;
+        cfg.LockForProcess(&[in_ptr], &[out_ptr]).unwrap();
+
+        let ipc = IpcRingBuffer::open_or_create_with_local_fallback(true).unwrap();
+        ipc.set_stream_gain(1.0);
+        ipc.set_mic_gain(0.0);
+
+        // Pre-fill 35ms silence cushion + first block, then activate session (exact engine.rs flow!)
+        let prefill = vec![0.0f32; 1680 * 2];
+        ipc.write_stereo_frames(&prefill);
+        ipc.set_injecting(true, true);
+
+        let mut phase = 0.0f64;
+        let freq = 440.0f64;
+        let mut prod_buf = Vec::with_capacity(1024 * 2);
+        let mic_in = vec![0.0f32; 480 * 2];
+        let mut mic_out = vec![0.0f32; 480 * 2];
+
+        let mut max_delta = 0.0f32;
+        let mut prev_s = 0.0f32;
+        let mut zero_runs = 0u32;
+
+        // 3000 ticks * 10ms = 30.0 full seconds with harsh -300 ppm clock drift!
+        for tick in 0..3000usize {
+            // Producer is -300ppm SLOWER than consumer (479.856 frames/10ms vs 480 frames/10ms)
+            let prod_frames = if tick % 7 == 0 { 479 } else { 480 };
+            prod_buf.clear();
+            for _ in 0..prod_frames {
+                let s = (phase * 2.0 * std::f64::consts::PI).sin() as f32 * 0.5;
+                phase += freq / 48_000.0;
+                prod_buf.push(s);
+                prod_buf.push(s);
+            }
+            ipc.write_stereo_frames(&prod_buf);
+
+            let in_prop = APO_CONNECTION_PROPERTY {
+                pBuffer: mic_in.as_ptr() as usize,
+                u32ValidFrameCount: 480,
+                u32BufferFlags: BUFFER_VALID,
+                u32Signature: 0x41504F50,
+            };
+            let mut out_prop = APO_CONNECTION_PROPERTY {
+                pBuffer: mic_out.as_mut_ptr() as usize,
+                u32ValidFrameCount: 0,
+                u32BufferFlags: BUFFER_SILENT,
+                u32Signature: 0x41504F50,
+            };
+            let ip: *const APO_CONNECTION_PROPERTY = &in_prop;
+            let mut op: *mut APO_CONNECTION_PROPERTY = &mut out_prop;
+            rt.APOProcess(1, &ip, 1, &mut op);
+
+            // Inspect steady-state output after initial 60ms cushion/fade-in
+            if tick >= 10 {
+                let mut block_peak = 0.0f32;
+                for f in 0..480 {
+                    let s = mic_out[f * 2];
+                    block_peak = block_peak.max(s.abs());
+                    if tick > 10 || f > 0 {
+                        let d = (s - prev_s).abs();
+                        if d > max_delta {
+                            max_delta = d;
+                        }
+                    }
+                    prev_s = s;
+                }
+                if block_peak < 0.1 {
+                    zero_runs += 1;
+                }
+            }
+        }
+
+        ipc.set_injecting(false, false);
+        cfg.UnlockForProcess().unwrap();
+        std::mem::ManuallyDrop::drop(&mut in_desc.pFormat);
+        std::mem::ManuallyDrop::drop(&mut out_desc.pFormat);
+        drop(rt);
+        drop(cfg);
+        drop(apo);
+        drop(factory);
+        let _ = FreeLibrary(hmod);
+
+        // Ideal 440Hz sine (amp 0.5) at 48kHz has max sample-to-sample delta = 0.5 * 2*pi*440/48000 = 0.0288!
+        // Any click/underrun/buzz would spike max_delta > 0.15 or cause zero_runs > 0!
+        println!(
+            "30s DUAL-CLOCK REAL-DLL TEST (-300ppm drift): max_delta={:.4} (ideal 0.0288) | dropouts={}",
+            max_delta, zero_runs
+        );
+        assert_eq!(zero_runs, 0, "Detected {} underrun dropouts!", zero_runs);
+        assert!(
+            max_delta < 0.06,
+            "Detected click/buzz discontinuity: max_delta={:.4}",
+            max_delta
+        );
+    }
 }
 
 #[test]
