@@ -17,25 +17,27 @@ pub fn hermite4(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
     ((c3 * t + c2) * t + c1) * t + c0
 }
 
-/// Studio-grade 16-tap Blackman-Harris Windowed-Sinc stereo interpolation directly from a PCM clip.
-/// - Bit-exact passthrough when `frac == 0.0` (e.g. 48 kHz clip -> 48 kHz mic).
-/// - Flat passband up to 20 kHz and >85 dB stopband alias rejection when resampling (e.g. 44.1 kHz -> 48 kHz).
+/// Studio-grade 16-tap Blackman-Windowed Sinc stereo interpolation over any random-access sample source.
+/// - Bit-exact passthrough when `src_rate == dst_rate` and `frac == 0.0`.
+/// - Flat passband up to 20 kHz and >74 dB stopband alias rejection when resampling.
 #[inline]
-pub fn sinc16_stereo(
-    src: &[f32],
+pub fn sinc16_stereo_at<F>(
     start_f: usize,
     end_f: usize,
     pos_frames: f64,
     src_rate: u32,
     dst_rate: u32,
-) -> (f32, f32) {
+    mut sample_at: F,
+) -> (f32, f32)
+where
+    F: FnMut(usize) -> (f32, f32),
+{
     let cur_idx = (pos_frames.floor() as usize).clamp(start_f, end_f - 1);
     let frac = pos_frames - cur_idx as f64;
     if src_rate == dst_rate && frac.abs() < 1e-6 {
-        return (src[cur_idx * 2], src[cur_idx * 2 + 1]);
+        return sample_at(cur_idx);
     }
 
-    // Band-limit sinc cutoff smoothly when downsampling (`src_rate > dst_rate`)
     let cutoff = if src_rate > dst_rate && src_rate > 0 {
         (dst_rate as f64 / src_rate as f64).min(1.0) * 0.94
     } else {
@@ -51,7 +53,6 @@ pub fn sinc16_stereo(
         let x = (k as f64) - frac;
         let idx = ((cur_idx as isize) + k).clamp(start_f as isize, (end_f - 1) as isize) as usize;
 
-        // Sinc(cutoff * x)
         let sinc = if x.abs() < 1e-9 {
             cutoff
         } else {
@@ -59,7 +60,6 @@ pub fn sinc16_stereo(
             (cutoff * px).sin() / px
         };
 
-        // 3-term Blackman window over [-HALF_TAPS, +HALF_TAPS] (>74 dB sidelobe rejection)
         let u = (x + HALF_TAPS as f64) / (2.0 * HALF_TAPS as f64);
         let win = if u <= 0.0 || u >= 1.0 {
             0.0
@@ -68,8 +68,9 @@ pub fn sinc16_stereo(
         };
 
         let w = sinc * win;
-        sum_l += (src[idx * 2] as f64) * w;
-        sum_r += (src[idx * 2 + 1] as f64) * w;
+        let (sl, sr) = sample_at(idx);
+        sum_l += (sl as f64) * w;
+        sum_r += (sr as f64) * w;
         weight_sum += w;
     }
 
@@ -77,8 +78,23 @@ pub fn sinc16_stereo(
         let inv = 1.0 / weight_sum;
         ((sum_l * inv) as f32, (sum_r * inv) as f32)
     } else {
-        (src[cur_idx * 2], src[cur_idx * 2 + 1])
+        sample_at(cur_idx)
     }
+}
+
+/// Convenience wrapper for contiguous interleaved stereo buffers.
+#[inline]
+pub fn sinc16_stereo(
+    src: &[f32],
+    start_f: usize,
+    end_f: usize,
+    pos_frames: f64,
+    src_rate: u32,
+    dst_rate: u32,
+) -> (f32, f32) {
+    sinc16_stereo_at(start_f, end_f, pos_frames, src_rate, dst_rate, |idx| {
+        (src[idx * 2], src[idx * 2 + 1])
+    })
 }
 
 #[derive(Clone, Copy)]

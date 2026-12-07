@@ -549,8 +549,8 @@ impl SongSpreadApo {
 
         let session_id = header.session_id.load(Ordering::Acquire);
         let write_pos = header.write_pos.load(Ordering::Acquire);
-        // 20ms jitter cushion absorbs WASAPI callback timing variance between headset & mic clocks
-        let cushion = ((fmt.sample_rate as u64) / 50).max(480);
+        // 15ms jitter cushion absorbs WASAPI 10ms callback variance with snappy start response
+        let cushion = ((fmt.sample_rate as u64) * 15 / 1000).max(360);
         let max_lag = ((fmt.sample_rate as u64) * 65 / 1000)
             .max(cushion + 1024)
             .min(RING_CAPACITY_FRAMES as u64 - 512);

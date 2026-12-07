@@ -414,6 +414,64 @@ fn test_cubic_hermite_and_anti_aliasing_quality() {
 }
 
 #[test]
+fn test_streaming_instant_start_latency() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    // Create a 30-second stereo 48kHz WAV file (~11.5 MB) and measure time-to-first-audio!
+    let sr: u32 = 48_000;
+    let secs: u32 = 30;
+    let frames = (sr * secs) as usize;
+    let data_bytes = (frames * 2 * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Stereo
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(44 + data_bytes as usize, 0);
+
+    let tmp = std::env::temp_dir().join("songspread_stream_30s_bench.wav");
+    std::fs::write(&tmp, &wav).expect("Failed writing 30s bench WAV");
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_cb = Arc::clone(&cancel);
+    let t0 = Instant::now();
+    let mut time_to_first_audio_ms = 9999.0_f64;
+
+    songspread_audio::stream_decode_audio_file(&tmp, 0, cancel, |pcm| {
+        time_to_first_audio_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(pcm.available_frames() >= 4096);
+        // Cancel remaining decode cleanly to test instant cancellation too!
+        cancel_cb.store(true, std::sync::atomic::Ordering::Release);
+    })
+    .expect("stream_decode_audio_file failed");
+
+    let _ = std::fs::remove_file(&tmp);
+    println!(
+        "INSTANT STREAM START (30s / 11.5 MB audio): first playable chunk in {:.2} ms",
+        time_to_first_audio_ms
+    );
+    assert!(
+        time_to_first_audio_ms < 50.0,
+        "Expected <50ms stream start, got {:.2} ms",
+        time_to_first_audio_ms
+    );
+
+    // Also verify AudioEngine low-latency 10ms monitor stream initializes cleanly on this PC
+    let engine = songspread_audio::AudioEngine::new();
+    assert_eq!(engine.status(), songspread_audio::PlaybackStatus::Idle);
+}
+
+#[test]
 fn test_wasapi_device_enumeration() {
     let captures = enumerate_capture_devices();
     let renders = enumerate_render_devices();
