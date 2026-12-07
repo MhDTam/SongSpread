@@ -110,7 +110,7 @@ pub fn show_title_bar(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 .x
             });
             let pill_w = (pill_text_w + 34.0).clamp(96.0, 210.0);
-            let win_btns_w = 40.0 * 4.0;
+            let win_btns_w = 42.0 * 3.0;
             let right_w = pill_w + 12.0 + win_btns_w;
             let left_w = 220.0_f32;
 
@@ -200,26 +200,14 @@ pub fn show_title_bar(app: &mut SongSpreadApp, ctx: &egui::Context) {
             let is_fs = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-            let fs_icon = if is_fs {
-                Icon::ExitFullscreen
-            } else {
-                Icon::Fullscreen
-            };
-            let fs_tip = if is_fs {
-                app.t("Exit Fullscreen (F11)", "الخروج من ملء الشاشة (F11)")
-            } else {
-                app.t("Fullscreen (F11)", "ملء الشاشة (F11)")
-            };
-            if window_ctrl_btn(&mut right_ui, fs_icon, false, &theme)
-                .on_hover_text(fs_tip)
-                .clicked()
-            {
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_fs));
-            }
             if window_ctrl_btn(&mut right_ui, Icon::Minimize, false, &theme).clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
-            let max_icon = if is_max { Icon::Restore } else { Icon::Maximize };
+            let max_icon = if is_max || is_fs {
+                Icon::Restore
+            } else {
+                Icon::Maximize
+            };
             if window_ctrl_btn(&mut right_ui, max_icon, false, &theme).clicked() {
                 if is_fs {
                     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
@@ -240,7 +228,7 @@ fn window_ctrl_btn(
     is_close: bool,
     theme: &crate::theme::AppThemeData,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 41.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(42.0, 41.0), Sense::click());
     let hov = anim_bool(ui.ctx(), resp.id.with("wc"), resp.hovered(), 0.11);
     if hov > 0.01 {
         let target_bg = if is_close {

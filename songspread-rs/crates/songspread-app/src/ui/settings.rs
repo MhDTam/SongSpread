@@ -21,7 +21,18 @@ pub fn show_settings(app: &mut SongSpreadApp, ui: &mut Ui) {
     let lang = app.lang();
 
     let raw_w = ui.available_width().max(380.0);
-    let max_content_w = 860.0_f32;
+    // True responsive desktop container:
+    // - Wide / Ultrawide (>= 1340px): Audio tab expands to 1240px 2-column side-by-side cards!
+    // - Appearance / Multi-output / Advanced expand cleanly to 1040px centered.
+    // - Normal windows: crisp 860px single column.
+    let wide_two_col = app.settings_tab == 0 && raw_w >= 1340.0;
+    let max_content_w = if wide_two_col {
+        1240.0_f32
+    } else if raw_w >= 1340.0 {
+        1020.0_f32
+    } else {
+        860.0_f32
+    };
     let h_pad = (((raw_w - max_content_w) * 0.5).max(24.0)).floor();
 
     egui::Frame::none()
@@ -132,7 +143,7 @@ pub fn show_settings(app: &mut SongSpreadApp, ui: &mut Ui) {
                         ui.add_space(tab_y);
                     }
                     match app.settings_tab {
-                        0 => show_tab_audio(app, ui, inner_w),
+                        0 => show_tab_audio(app, ui, content_w, inner_w, wide_two_col),
                         1 => show_tab_multi_output(app, ui, inner_w),
                         2 => show_tab_appearance(app, ui, inner_w),
                         _ => show_tab_advanced(app, ui, inner_w),
@@ -146,7 +157,67 @@ pub fn show_settings(app: &mut SongSpreadApp, ui: &mut Ui) {
 // TAB 0: AUDIO & MIC
 // ============================================================================
 
-fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
+fn show_tab_audio(
+    app: &mut SongSpreadApp,
+    ui: &mut Ui,
+    content_w: f32,
+    inner_w: f32,
+    two_col: bool,
+) {
+    let theme = app.theme();
+    let lang = app.lang();
+
+    if two_col {
+        let gap = 16.0_f32;
+        let col_outer_w = ((content_w - gap) * 0.5).floor();
+        let col_inner_w = (col_outer_w - 32.0).max(320.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(col_outer_w);
+                draw_audio_mic_card(app, ui, col_inner_w);
+            });
+            ui.vertical(|ui| {
+                ui.set_width(col_outer_w);
+                draw_audio_playback_card(app, ui, col_inner_w);
+            });
+        });
+    } else {
+        draw_audio_mic_card(app, ui, inner_w);
+        ui.add_space(12.0);
+        draw_audio_playback_card(app, ui, inner_w);
+    }
+
+    ui.add_space(10.0);
+
+    let tip = match app.state.settings.injection_mode {
+        InjectionModeSetting::NativeApo => tr(
+            lang,
+            "Keep your normal real microphone selected in your apps — SongSpread injects at 0ms automatically.",
+            "أبقِ المايكروفون الحقيقي مختاراً في برامجك كالمعتاد — البرنامج يحقن الصوت بـ 0ms تلقائياً.",
+        ),
+        InjectionModeSetting::VirtualCable => tr(
+            lang,
+            "Select \"CABLE Output (VB-Audio Virtual Cable)\" as your Input Device in your apps.",
+            "اختر \"CABLE Output (VB-Audio Virtual Cable)\" كجهاز إدخال في برامجك.",
+        ),
+    };
+    egui::Frame::none()
+        .fill(theme.surface)
+        .stroke(Stroke::new(1.0_f32, theme.border))
+        .rounding(Rounding::same(DESKTOP_RADIUS))
+        .inner_margin(egui::Margin::symmetric(16.0, 10.0))
+        .show(ui, |ui| {
+            let tip_inner = (content_w - 32.0).max(320.0);
+            ui.set_min_width(tip_inner);
+            ui.set_max_width(tip_inner);
+            ui.add(
+                egui::Label::new(RichText::new(tip).size(11.5).color(theme.text_secondary)).wrap(),
+            );
+        });
+}
+
+fn draw_audio_mic_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
     let theme = app.theme();
     let lang = app.lang();
 
@@ -245,25 +316,27 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             .map(shape_for_egui)
             .unwrap_or_else(|| tr(lang, "Select Microphone", "اختر المايكروفون"));
 
-        // Unified right-column control width so ALL dropdowns, sliders, and buttons
-        // share identical harmonious proportions & uniform 30px height (no stretched 800px bars!)
-        let ctrl_col_w = (inner_w * 0.56).clamp(280.0, 420.0);
-        let action_btn_w = if is_apo { 126.0_f32 } else { 0.0 };
-        let mic_combo_w = (ctrl_col_w - action_btn_w - if is_apo { 8.0 } else { 0.0 }).max(160.0);
+        // Unified right-column control width with strict `.truncate()` so long device names
+        // NEVER overflow out of the card or push the action button outside!
+        let ctrl_col_w = (inner_w * 0.58).clamp(280.0, 380.0);
+        let action_btn_w = if is_apo { 118.0_f32 } else { 0.0 };
+        let mic_combo_w = (ctrl_col_w - action_btn_w - if is_apo { 8.0 } else { 0.0 }).max(150.0);
 
         let mut mic_changed = false;
         let mic_title = tr(lang, "Input Microphone", "مايكروفون الإدخال");
         let mic_sub = tr(
             lang,
-            "Target microphone for real-time audio injection.",
+            "Target microphone for real-time injection.",
             "المايكروفون المستهدف لحقن الصوت الفوري.",
         );
         setting_row(ui, inner_w, ctrl_col_w, &mic_title, &mic_sub, &theme, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
                 egui::ComboBox::from_id_salt("mic_selector")
                     .selected_text(&selected_mic_label)
                     .width(mic_combo_w)
+                    .truncate()
                     .show_ui(ui, |ui| {
                         let show_vc = app.state.settings.vb_cable_enabled;
                         for dev in &app.capture_devices {
@@ -380,15 +453,18 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         ui.add_space(6.0);
         draw_volume_meter(ui, app.mic_peak, inner_w, 5.0, &theme, Some(theme.success));
     });
+}
 
-    ui.add_space(12.0);
+fn draw_audio_playback_card(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
+    let theme = app.theme();
+    let lang = app.lang();
 
     // ── CARD 2: HEADPHONES & PLAYBACK ──
     card_frame(&theme).show(ui, |ui| {
         ui.set_min_width(inner_w);
         ui.set_max_width(inner_w);
 
-        let ctrl_col_w = (inner_w * 0.56).clamp(280.0, 420.0);
+        let ctrl_col_w = (inner_w * 0.58).clamp(280.0, 380.0);
 
         ui.horizontal(|ui| {
             let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -424,14 +500,16 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         let mon_title = tr(lang, "Local Output (Monitor)", "سماعة الاستماع المحلية");
         let mon_sub = tr(
             lang,
-            "Headphones or speakers for local audio preview.",
+            "Headphones or speakers for local preview.",
             "السماعة أو مكبّر الصوت لسماع المقاطع محلياً.",
         );
         setting_row(ui, inner_w, ctrl_col_w, &mon_title, &mon_sub, &theme, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().interact_size.y = DESKTOP_BTN_H;
                 egui::ComboBox::from_id_salt("monitor_selector")
                     .selected_text(&selected_mon_label)
                     .width(ctrl_col_w)
+                    .truncate()
                     .show_ui(ui, |ui| {
                         if ui
                             .selectable_label(
@@ -488,8 +566,8 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         let pm_title = tr(lang, "Playback Mode", "وضع التشغيل");
         let pm_sub = tr(
             lang,
-            "Stop the current clip when clicking another, or play multiple clips together.",
-            "إيقاف المقطع الحالي عند تشغيل جديد أو دمج عدة مقاطع معاً.",
+            "Interrupt previous clip or overlap multiple clips.",
+            "إيقاف المقطع الحالي أو دمج عدة مقاطع معاً.",
         );
         setting_row(ui, inner_w, 198.0, &pm_title, &pm_sub, &theme, |ui| {
             egui::Frame::none()
@@ -525,8 +603,8 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         let norm_title = tr(lang, "Auto-Normalize (-16 dBFS)", "توحيد مستوى الصوت تلقائياً");
         let norm_sub = tr(
             lang,
-            "Balance quiet and loud clips to a consistent loudness level.",
-            "موازنة المقاطع العالية والمنخفضة لتكون بمستوى صوت متناسق.",
+            "Balance quiet and loud clips to a consistent level.",
+            "موازنة المقاطع العالية والمنخفضة بمستوى متناسق.",
         );
         setting_row(ui, inner_w, 50.0, &norm_title, &norm_sub, &theme, |ui| {
             let mut norm = app.state.settings.normalization_enabled;
@@ -536,33 +614,6 @@ fn show_tab_audio(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
             }
         });
     });
-
-    ui.add_space(10.0);
-
-    let tip = match app.state.settings.injection_mode {
-        InjectionModeSetting::NativeApo => tr(
-            lang,
-            "Keep your normal real microphone selected in your apps — SongSpread injects at 0ms automatically.",
-            "أبقِ المايكروفون الحقيقي مختاراً في برامجك كالمعتاد — البرنامج يحقن الصوت بـ 0ms تلقائياً.",
-        ),
-        InjectionModeSetting::VirtualCable => tr(
-            lang,
-            "Select \"CABLE Output (VB-Audio Virtual Cable)\" as your Input Device in your apps.",
-            "اختر \"CABLE Output (VB-Audio Virtual Cable)\" كجهاز إدخال في برامجك.",
-        ),
-    };
-    egui::Frame::none()
-        .fill(theme.surface)
-        .stroke(Stroke::new(1.0_f32, theme.border))
-        .rounding(Rounding::same(DESKTOP_RADIUS))
-        .inner_margin(egui::Margin::symmetric(16.0, 10.0))
-        .show(ui, |ui| {
-            ui.set_min_width(inner_w);
-            ui.set_max_width(inner_w);
-            ui.add(
-                egui::Label::new(RichText::new(tip).size(11.5).color(theme.text_secondary)).wrap(),
-            );
-        });
 }
 
 fn draw_injection_status_banner(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
@@ -1018,7 +1069,13 @@ fn show_tab_appearance(app: &mut SongSpreadApp, ui: &mut Ui, inner_w: f32) {
         );
         ui.add_space(12.0);
 
-        let cols = if inner_w >= 540.0 { 4usize } else { 2usize };
+        let cols = if inner_w >= 860.0 {
+            6usize
+        } else if inner_w >= 540.0 {
+            4usize
+        } else {
+            2usize
+        };
         let gap = 10.0;
         let card_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32).max(110.0);
 

@@ -13,7 +13,7 @@ pub fn show_playlists(app: &mut SongSpreadApp, ui: &mut Ui) {
     let lang = app.lang();
 
     let raw_w = ui.available_width().max(360.0);
-    let max_canvas_w = 1440.0_f32;
+    let max_canvas_w = 1760.0_f32;
     let h_pad = (((raw_w - max_canvas_w) * 0.5).max(24.0)).floor();
 
     egui::Frame::none()
@@ -101,7 +101,7 @@ pub fn show_playlists(app: &mut SongSpreadApp, ui: &mut Ui) {
 
                 let grid_w = avail_w.min(ui.available_width() - 8.0).max(240.0);
                 let gap = 12.0_f32;
-                let cols = ((grid_w + gap) / (245.0 + gap)).floor().clamp(1.0, 5.0) as usize;
+                let cols = ((grid_w + gap) / (250.0 + gap)).floor().clamp(1.0, 6.0) as usize;
                 let card_w = (grid_w - gap * (cols as f32 - 1.0)) / cols as f32;
                 let card_h = 124.0_f32;
 

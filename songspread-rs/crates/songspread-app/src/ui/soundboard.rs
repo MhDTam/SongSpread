@@ -50,7 +50,11 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
     };
 
     let raw_w = ui.available_width().max(380.0);
-    let max_canvas_w = 1440.0_f32;
+    // List view stays comfortably readable (max 1180px); Grid view uses wide/ultrawide space (max 1760px)
+    let max_canvas_w = match app.state.view_mode {
+        ViewMode::Grid => 1760.0_f32,
+        ViewMode::List => 1180.0_f32,
+    };
     let h_pad = (((raw_w - max_canvas_w) * 0.5).max(24.0)).floor();
 
     egui::Frame::none()
@@ -157,7 +161,8 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                 let (bar_rect, _) =
                     ui.allocate_exact_size(Vec2::new(content_w, DESKTOP_BTN_H), Sense::hover());
 
-                let search_w = (content_w - controls_w - 10.0).max(150.0);
+                // Cap search box width cleanly (max 420px) so it never becomes a gigantic stretched bar on wide screens!
+                let search_w = (content_w - controls_w - 16.0).clamp(160.0, 420.0);
                 let search_rect =
                     Rect::from_min_size(bar_rect.min, Vec2::new(search_w, DESKTOP_BTN_H));
                 let ctrl_rect = Rect::from_min_size(
@@ -390,8 +395,8 @@ pub fn show_soundboard(app: &mut SongSpreadApp, ui: &mut Ui) {
                         }
                         ViewMode::Grid => {
                             let grid_w = content_w.min(ui.available_width() - 8.0).max(240.0);
-                            let gap = 10.0_f32;
-                            let cols = ((grid_w + gap) / (215.0 + gap)).floor().clamp(2.0, 6.0)
+                            let gap = 12.0_f32;
+                            let cols = ((grid_w + gap) / (225.0 + gap)).floor().clamp(2.0, 7.0)
                                 as usize;
                             let card_w = (grid_w - gap * (cols as f32 - 1.0)) / cols as f32;
 

@@ -67,29 +67,28 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 }
             }
 
-            // 2. Exact 3-column geometry, gracefully centered on ultrawide monitors (>1600px)
-            let inner_bar_w = full_w.min(1600.0);
-            let bar_x0 = full.left() + ((full_w - inner_bar_w) * 0.5).max(0.0);
+            // 2. True symmetric 3-column desktop geometry (transport controls DEAD CENTER at every width!)
             let row_rect = Rect::from_min_size(
-                Pos2::new(bar_x0, bar_rect.bottom()),
-                Vec2::new(inner_bar_w, full.bottom() - bar_rect.bottom()),
+                Pos2::new(full.left(), bar_rect.bottom()),
+                Vec2::new(full_w, full.bottom() - bar_rect.bottom()),
             );
 
-            let right_w = 326.0_f32.min((inner_bar_w * 0.42).max(260.0));
+            let right_w = 326.0_f32.min((full_w * 0.36).max(260.0));
             let center_w = 196.0_f32;
-            let left_w = (inner_bar_w - right_w - center_w).max(150.0);
+            let center_x = (row_rect.center().x - center_w * 0.5)
+                .clamp(row_rect.left() + 170.0, (row_rect.right() - right_w - center_w - 8.0).max(row_rect.left() + 170.0));
 
             let left_rect = Rect::from_min_size(
-                Pos2::new(row_rect.left() + 14.0, row_rect.top()),
-                Vec2::new((left_w - 18.0).max(120.0), row_rect.height()),
+                Pos2::new(row_rect.left() + 16.0, row_rect.top()),
+                Vec2::new((center_x - row_rect.left() - 28.0).clamp(120.0, 460.0), row_rect.height()),
             );
             let center_rect = Rect::from_min_size(
-                Pos2::new(row_rect.left() + left_w, row_rect.top()),
+                Pos2::new(center_x, row_rect.top()),
                 Vec2::new(center_w, row_rect.height()),
             );
             let right_rect = Rect::from_min_size(
                 Pos2::new(row_rect.right() - right_w, row_rect.top()),
-                Vec2::new(right_w - 12.0, row_rect.height()),
+                Vec2::new(right_w - 14.0, row_rect.height()),
             );
 
             // LEFT COLUMN: Now Playing
@@ -160,13 +159,7 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 left_ui
                     .painter()
                     .rect_filled(r, Rounding::same(6.0), theme.surface_variant);
-                left_ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "♪",
-                    egui::FontId::proportional(14.5),
-                    theme.text_hint,
-                );
+                paint_icon(left_ui.painter(), r.center(), 15.0, Icon::Sounds, theme.text_hint);
                 left_ui.add_space(10.0);
                 let idle_lbl = app.t("Ready — select a sound", "جاهز — اختر مقطعاً صوتياً");
                 left_ui.label(RichText::new(idle_lbl).size(12.0).color(theme.text_hint));
@@ -262,6 +255,8 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             right_ui.set_clip_rect(right_rect);
+            right_ui.spacing_mut().interact_size.y = 18.0;
+            right_ui.spacing_mut().button_padding = Vec2::new(2.0, 1.0);
             let slider_col_w = ((right_rect.width() - 42.0) * 0.5).clamp(112.0, 140.0);
             let slider_w = (slider_col_w - 44.0).max(58.0);
             right_ui.spacing_mut().slider_width = slider_w;

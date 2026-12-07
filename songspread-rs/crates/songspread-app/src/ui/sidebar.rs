@@ -17,8 +17,12 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
         egui::panel::Side::Left
     };
 
+    let screen_w = ctx.screen_rect().width();
+    let sidebar_w = if screen_w >= 1600.0 { 252.0_f32 } else { 220.0_f32 };
+    let rail_w = sidebar_w - 24.0;
+
     egui::SidePanel::new(side, "sidebar_nav")
-        .exact_width(220.0)
+        .exact_width(sidebar_w)
         .resizable(false)
         .frame(
             egui::Frame::none()
@@ -51,7 +55,7 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
 
             // Sentence-case section label (zero uppercase tracking slop)
             let sec_lib = app.t("Library", "المكتبة");
-            section_label(ui, &sec_lib, is_ar, &theme);
+            section_label(ui, &sec_lib, sidebar_w, is_ar, &theme);
 
             let items = [
                 (
@@ -89,7 +93,7 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
             let row_gap = 4.0_f32;
             let list_h = items.len() as f32 * row_h + (items.len() - 1) as f32 * row_gap;
 
-            let (block_rect, _) = ui.allocate_exact_size(Vec2::new(220.0, list_h), Sense::hover());
+            let (block_rect, _) = ui.allocate_exact_size(Vec2::new(sidebar_w, list_h), Sense::hover());
             let p = ui.painter().clone();
 
             // Single gliding active rail indicator (cubic-bezier(0.22, 1, 0.36, 1))
@@ -97,7 +101,7 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
             let anim_y = anim_f32(ctx, ui.id().with("sidebar_active_y"), target_y, 0.20);
             let active_rect = Rect::from_min_size(
                 Pos2::new(block_rect.left() + 12.0, anim_y),
-                Vec2::new(196.0, row_h),
+                Vec2::new(rail_w, row_h),
             );
             p.rect(
                 active_rect,
@@ -123,7 +127,7 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 let y = block_rect.top() + idx as f32 * (row_h + row_gap);
                 let rect = Rect::from_min_size(
                     Pos2::new(block_rect.left() + 12.0, y),
-                    Vec2::new(196.0, row_h),
+                    Vec2::new(rail_w, row_h),
                 );
                 let resp = ui.interact(rect, ui.id().with("nav_row").with(idx), Sense::click());
 
@@ -229,7 +233,7 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
             let spacer_h = (ui.available_height() - footer_h).max(16.0);
             ui.add_space(spacer_h);
 
-            let (div, _) = ui.allocate_exact_size(Vec2::new(220.0, 1.0), Sense::hover());
+            let (div, _) = ui.allocate_exact_size(Vec2::new(sidebar_w, 1.0), Sense::hover());
             ui.painter().line_segment(
                 [
                     Pos2::new(div.left() + 16.0, div.center().y),
@@ -242,15 +246,15 @@ pub fn show_sidebar(app: &mut SongSpreadApp, ctx: &egui::Context) {
             let add_lbl = app.t("+  Add sound", "+  إضافة صوت");
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                if primary_btn(ui, &add_lbl, 196.0, &theme).clicked() {
+                if primary_btn(ui, &add_lbl, rail_w, &theme).clicked() {
                     app.import_files_via_dialog();
                 }
             });
         });
 }
 
-fn section_label(ui: &mut Ui, title: &str, is_ar: bool, theme: &AppThemeData) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(220.0, 20.0), Sense::hover());
+fn section_label(ui: &mut Ui, title: &str, width: f32, is_ar: bool, theme: &AppThemeData) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::hover());
     if is_ar {
         ui.painter().text(
             Pos2::new(r.right() - 20.0, r.center().y),

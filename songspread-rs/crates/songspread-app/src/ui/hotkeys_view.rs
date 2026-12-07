@@ -17,7 +17,7 @@ pub fn show_hotkeys(app: &mut SongSpreadApp, ui: &mut Ui) {
     let lang = app.lang();
 
     let raw_w = ui.available_width().max(360.0);
-    let max_content_w = 860.0_f32;
+    let max_content_w = 980.0_f32;
     let h_pad = (((raw_w - max_content_w) * 0.5).max(24.0)).floor();
 
     egui::Frame::none()

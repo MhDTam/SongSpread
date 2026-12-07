@@ -432,10 +432,7 @@ impl AppThemeData {
         visuals.widgets.active.rounding = r6;
 
         ctx.set_visuals(visuals);
-        // Enforce uniform 30px desktop control height across all ComboBoxes, buttons, and inputs
         ctx.style_mut(|s| {
-            s.spacing.interact_size.y = 30.0;
-            s.spacing.button_padding = egui::vec2(10.0, 5.0);
             s.spacing.combo_height = 240.0;
         });
     }
