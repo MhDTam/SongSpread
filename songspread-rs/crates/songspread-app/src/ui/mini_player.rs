@@ -254,15 +254,17 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     .max_rect(right_rect)
                     .layout(Layout::left_to_right(Align::Center)),
             );
-            right_ui.set_clip_rect(right_rect);
+            // Expand clip rect by 4px so slider knob outer strokes at 0% are never clipped!
+            right_ui.set_clip_rect(right_rect.expand(4.0));
             right_ui.spacing_mut().interact_size.y = 18.0;
             right_ui.spacing_mut().button_padding = Vec2::new(2.0, 1.0);
             // Generous 14px spacing between Mic mix, Headset, and Mini-HUD button so labels NEVER collide or clip!
             let col_gap = 14.0_f32;
-            let slider_col_w = ((right_rect.width() - 28.0 - col_gap * 2.0) * 0.5).clamp(120.0, 162.0);
+            let slider_col_w = ((right_rect.width() - 36.0 - col_gap * 2.0) * 0.5).clamp(118.0, 158.0);
             let slider_w = (slider_col_w - 60.0).max(58.0);
             right_ui.spacing_mut().slider_width = slider_w;
             right_ui.spacing_mut().item_spacing.x = col_gap;
+            right_ui.add_space(4.0);
 
             let mut inj_on = app.state.settings.injection_enabled;
             let mut sv = app.state.settings.stream_volume;
@@ -310,6 +312,7 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.add_space(2.0);
                         if ui
                             .add(egui::Slider::new(&mut sv, 0.0..=1.5).show_value(false))
                             .changed()
@@ -374,6 +377,7 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.add_space(2.0);
                         if ui
                             .add(egui::Slider::new(&mut mv, 0.0..=1.5).show_value(false))
                             .changed()
