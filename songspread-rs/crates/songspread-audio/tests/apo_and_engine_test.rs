@@ -449,7 +449,7 @@ fn test_streaming_instant_start_latency() {
 
     songspread_audio::stream_decode_audio_file(&tmp, 0, cancel, |pcm| {
         time_to_first_audio_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(pcm.available_frames() >= 4096);
+        assert!(pcm.available_frames() >= songspread_audio::decoder::STREAM_CHUNK_FRAMES);
         // Cancel remaining decode cleanly to test instant cancellation too!
         cancel_cb.store(true, std::sync::atomic::Ordering::Release);
     })
@@ -469,6 +469,114 @@ fn test_streaming_instant_start_latency() {
     // Also verify AudioEngine low-latency monitor stream initializes cleanly on this PC
     let engine = songspread_audio::AudioEngine::new();
     assert_eq!(engine.status(), songspread_audio::PlaybackStatus::Idle);
+}
+
+#[test]
+fn test_instant_demuxer_seek_and_prefix_continuity() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    // 1. Verify PrefixedMediaSource bit-exact continuity across the 128 KiB RAM->Disk seam!
+    let mut raw_bytes = vec![0u8; 300 * 1024];
+    for (i, b) in raw_bytes.iter_mut().enumerate() {
+        *b = ((i.wrapping_mul(31) ^ (i >> 7)) & 0xFF) as u8;
+    }
+    let tmp_bin = std::env::temp_dir().join("songspread_prefix_seam_test.bin");
+    std::fs::write(&tmp_bin, &raw_bytes).expect("Failed writing seam test file");
+
+    // First open populates HeadPrefixCache; second open serves bytes 0..128KiB from RAM & 128KiB..300KiB lazily from disk
+    for pass in 0..2 {
+        let mut src = songspread_audio::PrefixedMediaSource::open(&tmp_bin)
+            .expect("PrefixedMediaSource::open failed");
+        let mut out = Vec::new();
+        src.read_to_end(&mut out).expect("read_to_end failed");
+        assert_eq!(
+            out.len(),
+            raw_bytes.len(),
+            "Length mismatch on pass {pass}"
+        );
+        assert_eq!(out, raw_bytes, "Byte mismatch across 128KiB seam on pass {pass}");
+    }
+    let _ = std::fs::remove_file(&tmp_bin);
+    let (entries, total_bytes) = songspread_audio::head_prefix_cache_stats();
+    assert!(
+        entries <= 32 && total_bytes <= 32 * 128 * 1024,
+        "HeadPrefixCache exceeded 4MB cap: {entries} entries, {total_bytes} bytes"
+    );
+
+    // 2. Verify O(1) instant demuxer seek to 25.0s in a 30s stereo WAV (0..20s silent, 20..30s 440Hz tone)
+    let sr: u32 = 48_000;
+    let secs: u32 = 30;
+    let frames = (sr * secs) as usize;
+    let data_bytes = (frames * 2 * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    let tone_start_frame = (sr * 20) as usize;
+    for i in 0..frames {
+        let s: i16 = if i >= tone_start_frame {
+            let t = i as f32 / sr as f32;
+            ((t * 440.0 * std::f32::consts::TAU).sin() * 20000.0) as i16
+        } else {
+            0
+        };
+        wav.extend_from_slice(&s.to_le_bytes());
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+
+    let tmp_wav = std::env::temp_dir().join("songspread_seek_30s_test.wav");
+    std::fs::write(&tmp_wav, &wav).expect("Failed writing 30s seek WAV");
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_cb = Arc::clone(&cancel);
+    let t0 = Instant::now();
+    let mut seek_ms_elapsed = 9999.0_f64;
+    let mut peak_at_25s = 0.0_f32;
+    let mut landed_base = 0usize;
+
+    songspread_audio::stream_decode_audio_file(&tmp_wav, 25_000, cancel, |pcm| {
+        seek_ms_elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        landed_base = pcm.base_frame();
+        let start_f = pcm.effective_start_frame();
+        let mut cur = songspread_audio::decoder::PcmReadCursor::new();
+        for f in start_f..(start_f + 512).min(pcm.available_frames()) {
+            let (l, r) = pcm.sample_at(f, &mut cur);
+            peak_at_25s = peak_at_25s.max(l.abs()).max(r.abs());
+        }
+        cancel_cb.store(true, Ordering::Release);
+    })
+    .expect("stream_decode_audio_file seek failed");
+
+    let _ = std::fs::remove_file(&tmp_wav);
+    println!(
+        "INSTANT DEMUXER SEEK (to 25.0s / 30s WAV): ready in {:.2} ms | base_frame={} | peak={:.3}",
+        seek_ms_elapsed, landed_base, peak_at_25s
+    );
+    assert!(
+        seek_ms_elapsed < 40.0,
+        "Expected <40ms instant seek, got {:.2} ms",
+        seek_ms_elapsed
+    );
+    assert!(
+        landed_base >= (sr * 24) as usize,
+        "Expected O(1) demuxer seek near 25s, got base_frame={landed_base}"
+    );
+    assert!(
+        peak_at_25s > 0.4,
+        "Expected audible 440Hz tone at 25s, got peak={peak_at_25s}"
+    );
 }
 
 #[test]

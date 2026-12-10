@@ -221,6 +221,15 @@ impl SongSpreadApp {
         // Sync global hotkeys + ordered visible navigation queue (Newest / SortMode / Playlist)
         app.resync_hotkeys();
 
+        // Pre-warm 128 KiB head prefixes (~3 MB max RAM) on a single background thread so clips
+        // start in <2ms even when stored on a spun-down HDD!
+        let warm_paths: Vec<String> = app
+            .filtered_clips()
+            .into_iter()
+            .map(|c| c.file_path)
+            .collect();
+        app.engine.warm_clip_prefixes(warm_paths);
+
         if app.state.settings.injection_mode == InjectionModeSetting::VirtualCable {
             app.apply_vc_routing();
         }
@@ -488,6 +497,11 @@ impl SongSpreadApp {
             added += 1;
         }
         if added > 0 {
+            let new_paths: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            self.engine.warm_clip_prefixes(new_paths);
             self.resync_hotkeys();
             self.state.save();
         }

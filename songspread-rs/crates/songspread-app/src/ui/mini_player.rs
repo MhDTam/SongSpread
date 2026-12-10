@@ -23,7 +23,12 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
         .and_then(|id| app.state.clips.iter().find(|c| c.id == id))
         .cloned();
 
-    let pos_ms = app.engine.position_ms();
+    let scrub_id = egui::Id::new("bottom_seek_scrub_preview_ms");
+    if status == PlaybackStatus::Idle {
+        ctx.data_mut(|d| d.remove::<u64>(scrub_id));
+    }
+    let scrub_preview: Option<u64> = ctx.data(|d| d.get_temp::<u64>(scrub_id));
+    let pos_ms = scrub_preview.unwrap_or_else(|| app.engine.position_ms());
     let dur_ms = app.engine.duration_ms().max(1);
     let progress = if status == PlaybackStatus::Idle {
         0.0
@@ -60,10 +65,37 @@ pub fn show_bottom_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                 );
                 ui.painter().rect_filled(fill, Rounding::ZERO, theme.primary);
             }
-            if (bar_resp.clicked() || bar_resp.dragged()) && status != PlaybackStatus::Idle {
-                if let Some(pos) = bar_resp.interact_pointer_pos() {
-                    let frac = ((pos.x - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0);
-                    app.engine.seek_ms((dur_ms as f32 * frac) as u64);
+            if status != PlaybackStatus::Idle {
+                if bar_resp.dragged() {
+                    if let Some(pos) = bar_resp.interact_pointer_pos() {
+                        let frac = ((pos.x - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0);
+                        let target_ms = (dur_ms as f32 * frac) as u64;
+                        ctx.data_mut(|d| d.insert_temp(scrub_id, target_ms));
+                        // Live 0ms scrub if already resident in RAM; otherwise preview smoothly & commit on release!
+                        if app.engine.is_position_resident(target_ms) {
+                            app.engine.seek_ms(target_ms);
+                        }
+                    }
+                } else if bar_resp.drag_stopped() {
+                    let target_ms = bar_resp
+                        .interact_pointer_pos()
+                        .map(|pos| {
+                            let frac = ((pos.x - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0);
+                            (dur_ms as f32 * frac) as u64
+                        })
+                        .or(scrub_preview);
+                    ctx.data_mut(|d| d.remove::<u64>(scrub_id));
+                    if let Some(ms) = target_ms {
+                        app.engine.seek_ms(ms);
+                    }
+                } else if bar_resp.clicked() {
+                    ctx.data_mut(|d| d.remove::<u64>(scrub_id));
+                    if let Some(pos) = bar_resp.interact_pointer_pos() {
+                        let frac = ((pos.x - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0);
+                        app.engine.seek_ms((dur_ms as f32 * frac) as u64);
+                    }
+                } else if scrub_preview.is_some() {
+                    ctx.data_mut(|d| d.remove::<u64>(scrub_id));
                 }
             }
 
@@ -437,7 +469,12 @@ pub fn show_floating_mini_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
         .and_then(|id| app.state.clips.iter().find(|c| c.id == id))
         .cloned();
 
-    let pos_ms = app.engine.position_ms();
+    let mini_scrub_id = egui::Id::new("mini_seek_scrub_preview_ms");
+    if status == PlaybackStatus::Idle {
+        ctx.data_mut(|d| d.remove::<u64>(mini_scrub_id));
+    }
+    let mini_scrub_preview: Option<u64> = ctx.data(|d| d.get_temp::<u64>(mini_scrub_id));
+    let pos_ms = mini_scrub_preview.unwrap_or_else(|| app.engine.position_ms());
     let dur_ms = app.engine.duration_ms().max(1);
     let progress = if status == PlaybackStatus::Idle {
         0.0
@@ -873,10 +910,39 @@ pub fn show_floating_mini_player(app: &mut SongSpreadApp, ctx: &egui::Context) {
                             );
                         }
                     }
-                    if (seek_resp.clicked() || seek_resp.dragged()) && current_clip.is_some() {
-                        if let Some(pos) = seek_resp.interact_pointer_pos() {
-                            let frac = ((pos.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
-                            app.engine.seek_ms((dur_ms as f32 * frac) as u64);
+                    if current_clip.is_some() {
+                        if seek_resp.dragged() {
+                            if let Some(pos) = seek_resp.interact_pointer_pos() {
+                                let frac =
+                                    ((pos.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
+                                let target_ms = (dur_ms as f32 * frac) as u64;
+                                ctx.data_mut(|d| d.insert_temp(mini_scrub_id, target_ms));
+                                if app.engine.is_position_resident(target_ms) {
+                                    app.engine.seek_ms(target_ms);
+                                }
+                            }
+                        } else if seek_resp.drag_stopped() {
+                            let target_ms = seek_resp
+                                .interact_pointer_pos()
+                                .map(|pos| {
+                                    let frac = ((pos.x - track_r.left()) / track_r.width())
+                                        .clamp(0.0, 1.0);
+                                    (dur_ms as f32 * frac) as u64
+                                })
+                                .or(mini_scrub_preview);
+                            ctx.data_mut(|d| d.remove::<u64>(mini_scrub_id));
+                            if let Some(ms) = target_ms {
+                                app.engine.seek_ms(ms);
+                            }
+                        } else if seek_resp.clicked() {
+                            ctx.data_mut(|d| d.remove::<u64>(mini_scrub_id));
+                            if let Some(pos) = seek_resp.interact_pointer_pos() {
+                                let frac =
+                                    ((pos.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
+                                app.engine.seek_ms((dur_ms as f32 * frac) as u64);
+                            }
+                        } else if mini_scrub_preview.is_some() {
+                            ctx.data_mut(|d| d.remove::<u64>(mini_scrub_id));
                         }
                     }
                 });
