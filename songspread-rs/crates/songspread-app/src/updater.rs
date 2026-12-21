@@ -28,6 +28,22 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/MhDTam/SongSpread/releases/latest";
 
+/// Returns `true` when running inside a Microsoft Store MSIX package.
+/// Store builds disable in-app GitHub self-updating to comply with Store policies.
+#[cfg(windows)]
+pub fn is_msix_packaged() -> bool {
+    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    let mut len = 0u32;
+    let rc = unsafe { GetCurrentPackageFullName(&mut len, windows::core::PWSTR::null()) };
+    rc != APPMODEL_ERROR_NO_PACKAGE
+}
+
+#[cfg(not(windows))]
+pub fn is_msix_packaged() -> bool {
+    false
+}
+
 #[derive(Debug, Clone)]
 pub struct ReleaseInfo {
     pub tag: String,
@@ -107,7 +123,7 @@ impl AppUpdater {
     /// Trigger a non-blocking background check against GitHub Releases.
     /// When `silent` is true (startup check), network errors silently revert to `Idle`.
     pub fn check_for_updates(&mut self, ctx: egui::Context, silent: bool) {
-        if self.is_busy() {
+        if is_msix_packaged() || self.is_busy() {
             return;
         }
         *self.state.lock() = UpdateState::Checking;
@@ -147,10 +163,12 @@ impl AppUpdater {
 
     /// Download the release installer directly in-app and run silent self-update.
     pub fn download_and_install(&mut self, info: ReleaseInfo, ctx: egui::Context) {
-        if matches!(
-            *self.state.lock(),
-            UpdateState::Downloading { .. } | UpdateState::Installing { .. }
-        ) {
+        if is_msix_packaged()
+            || matches!(
+                *self.state.lock(),
+                UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+            )
+        {
             return;
         }
         self.cancel_flag.store(false, Ordering::Relaxed);

@@ -23,6 +23,7 @@ unicode-bidi = "0.3"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Networking_WinHttp",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
