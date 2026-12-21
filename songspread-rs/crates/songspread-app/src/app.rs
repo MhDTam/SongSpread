@@ -115,12 +115,19 @@ pub struct SongSpreadApp {
 
 impl SongSpreadApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let is_demo = crate::demo::is_demo();
         let mut state = PersistedState::load();
         let engine = AudioEngine::new();
         let hotkeys = GlobalHotkeyManager::new(engine.controller(), cc.egui_ctx.clone());
 
-        let capture_devices = enumerate_capture_devices();
-        let render_devices = enumerate_render_devices();
+        let (capture_devices, render_devices) = if is_demo {
+            (
+                crate::demo::demo_capture_devices(),
+                crate::demo::demo_render_devices(),
+            )
+        } else {
+            (enumerate_capture_devices(), enumerate_render_devices())
+        };
 
         // Auto-select default microphone if none chosen yet
         if state.settings.selected_mic_id.is_none() {
@@ -153,35 +160,55 @@ impl SongSpreadApp {
             InjectionModeSetting::VirtualCable => InjectionMode::VirtualCable,
         });
 
-        if let Some(ref mon) = state.settings.selected_monitor_name {
-            let _ = engine.start_monitor_stream(Some(mon));
+        if !is_demo {
+            if let Some(ref mon) = state.settings.selected_monitor_name {
+                let _ = engine.start_monitor_stream(Some(mon));
+            }
         }
 
         // Configure mirror source mode (All PC Audio via WASAPI Loopback vs Soundboard Only)
         engine.set_mirror_all_pc_audio(state.settings.mirror_all_pc_audio);
 
-        // Restore extra mirror headsets
-        for mirror_name in &state.settings.extra_mirror_names {
-            let g = *state
-                .settings
-                .extra_mirror_volumes
-                .get(mirror_name)
-                .unwrap_or(&0.8);
-            let _ = engine.add_mirror_device(mirror_name, g);
+        if !is_demo {
+            // Restore extra mirror headsets
+            for mirror_name in &state.settings.extra_mirror_names {
+                let g = *state
+                    .settings
+                    .extra_mirror_volumes
+                    .get(mirror_name)
+                    .unwrap_or(&0.8);
+                let _ = engine.add_mirror_device(mirror_name, g);
+            }
         }
 
-        let apo_status = engine.poll_apo_status(state.settings.selected_mic_id.as_deref());
+        let apo_status = if is_demo {
+            crate::demo::demo_apo_status()
+        } else {
+            engine.poll_apo_status(state.settings.selected_mic_id.as_deref())
+        };
         let initial_sort = state.sort_mode;
+        let (init_nav, init_settings_tab) = if is_demo {
+            match crate::demo::demo_tab_code() {
+                1 => (NavTab::Playlists, 0),
+                2 => (NavTab::Hotkeys, 0),
+                3 => (NavTab::Settings, 0),
+                4 => (NavTab::Settings, 1),
+                5 => (NavTab::Settings, 2),
+                _ => (NavTab::AllSounds, 0),
+            }
+        } else {
+            (NavTab::AllSounds, 0)
+        };
 
         let mut app = Self {
             state,
             engine,
             hotkeys,
-            nav: NavTab::AllSounds,
+            nav: init_nav,
             opened_playlist_id: None,
             search_query: String::new(),
             hotkeys_tab: 0,
-            settings_tab: 0,
+            settings_tab: init_settings_tab,
             selected_clip_ids: HashSet::new(),
             is_mini_mode: false,
             mini_deck_expanded: false,
@@ -219,16 +246,18 @@ impl SongSpreadApp {
         };
 
         // Sync global hotkeys + ordered visible navigation queue (Newest / SortMode / Playlist)
-        app.resync_hotkeys();
+        if !is_demo {
+            app.resync_hotkeys();
 
-        // Pre-warm 128 KiB head prefixes (~3 MB max RAM) on a single background thread so clips
-        // start in <2ms even when stored on a spun-down HDD!
-        let warm_paths: Vec<String> = app
-            .filtered_clips()
-            .into_iter()
-            .map(|c| c.file_path)
-            .collect();
-        app.engine.warm_clip_prefixes(warm_paths);
+            // Pre-warm 128 KiB head prefixes (~3 MB max RAM) on a single background thread so clips
+            // start in <2ms even when stored on a spun-down HDD!
+            let warm_paths: Vec<String> = app
+                .filtered_clips()
+                .into_iter()
+                .map(|c| c.file_path)
+                .collect();
+            app.engine.warm_clip_prefixes(warm_paths);
+        }
 
         if app.state.settings.injection_mode == InjectionModeSetting::VirtualCable {
             app.apply_vc_routing();
@@ -808,7 +837,7 @@ impl eframe::App for SongSpreadApp {
         self.stream_peak = decay(self.stream_peak, st_raw);
 
         // 4. Refresh APO heartbeat status + monitor stream watchdog every 2 seconds
-        if self.last_status_poll.elapsed() >= Duration::from_secs(2) {
+        if !crate::demo::is_demo() && self.last_status_poll.elapsed() >= Duration::from_secs(2) {
             self.last_status_poll = Instant::now();
             self.engine.ensure_monitor_stream_alive();
             self.refresh_apo_status();

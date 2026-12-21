@@ -303,6 +303,9 @@ impl PersistedState {
     }
 
     pub fn load() -> Self {
+        if crate::demo::is_demo() {
+            return crate::demo::build_demo_state();
+        }
         let path = Self::storage_path();
         if let Ok(raw) = std::fs::read_to_string(&path) {
             if let Ok(parsed) = serde_json::from_str::<Self>(&raw) {
@@ -384,6 +387,9 @@ impl PersistedState {
     }
 
     pub fn save(&self) {
+        if crate::demo::is_demo() {
+            return;
+        }
         let path = Self::storage_path();
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(path, json);

@@ -3,6 +3,7 @@
 mod anim;
 mod app;
 mod arabic;
+mod demo;
 mod hotkeys;
 mod i18n;
 mod models;
@@ -67,6 +68,7 @@ fn configure_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    demo::init_from_args();
     let mut viewport = ViewportBuilder::default()
         .with_title("SongSpread")
         .with_inner_size([1120.0, 720.0])
